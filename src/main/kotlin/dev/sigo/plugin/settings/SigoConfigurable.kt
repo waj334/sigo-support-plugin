@@ -1,0 +1,68 @@
+package dev.sigo.plugin.settings
+
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
+import com.intellij.openapi.options.BoundConfigurable
+import com.intellij.openapi.ui.DialogPanel
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.bindSelected
+import com.intellij.ui.dsl.builder.bindText
+import com.intellij.ui.dsl.builder.panel
+import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.sigoc.Sigoc
+import dev.sigo.plugin.sigoc.SigocException
+
+/** Settings | Languages & Frameworks | SiGo. */
+class SigoConfigurable : BoundConfigurable(SigoBundle.message("plugin.name")) {
+    private val settings = SigoSettings.getInstance()
+    private val status = JBLabel()
+
+    override fun createPanel(): DialogPanel = panel {
+        row(SigoBundle.message("settings.sigoc.path")) {
+            textFieldWithBrowseButton(
+                FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor()
+                    .withTitle(SigoBundle.message("settings.sigoc.path.title")),
+            ).bindText(settings::sigocPath)
+                .align(AlignX.FILL)
+                .comment(SigoBundle.message("settings.sigoc.path.comment"))
+        }
+        row {
+            button(SigoBundle.message("settings.sigoc.test")) { testSigoc() }
+            cell(status)
+        }
+        group(SigoBundle.message("settings.group.project")) {
+            row {
+                checkBox(SigoBundle.message("settings.auto.configure"))
+                    .bindSelected(settings::autoConfigure)
+                    .comment(SigoBundle.message("settings.auto.configure.comment"))
+            }
+            row {
+                checkBox(SigoBundle.message("settings.diagnostics.on.save"))
+                    .bindSelected(settings::diagnosticsOnSave)
+                    .comment(SigoBundle.message("settings.diagnostics.on.save.comment"))
+            }
+        }
+    }
+
+    /** Applies the path, then reports what sigoc it finds and its version. */
+    private fun testSigoc() {
+        apply()
+        status.text = SigoBundle.message("settings.sigoc.testing")
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val text = try {
+                val path = Sigoc.requireSigoc()
+                val version = Sigoc.ideVersion()
+                if (version.ideInterface < Sigoc.MIN_IDE_INTERFACE) {
+                    SigoBundle.message("settings.sigoc.too.old", path, version.sigoc, version.ideInterface, Sigoc.MIN_IDE_INTERFACE)
+                } else {
+                    SigoBundle.message("settings.sigoc.ok", path, version.sigoc)
+                }
+            } catch (e: SigocException) {
+                e.message.orEmpty()
+            }
+            ApplicationManager.getApplication().invokeLater({ status.text = text }, ModalityState.any())
+        }
+    }
+}

@@ -1,0 +1,218 @@
+{
+  "directives": [
+    {
+      "name": "interrupt",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cVectorSymbol\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "func"
+      ],
+      "doc": "Marks the function as a hardware interrupt handler, exported under \u003cVectorSymbol\u003e (the vector table entry), placed in .text.interrupt and compiled without write barriers."
+    },
+    {
+      "name": "section",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cSectionName\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "func",
+        "var"
+      ],
+      "doc": "Places the function or global variable in a custom ELF section, such as .ramfunc or .qspi_flash."
+    },
+    {
+      "name": "export",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "[LinkName]",
+      "minArgs": 0,
+      "maxArgs": 1,
+      "appliesTo": [
+        "func",
+        "var"
+      ],
+      "doc": "Exports the symbol with external linkage under LinkName, or under its Go name if LinkName is omitted."
+    },
+    {
+      "name": "extern",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cLinkName\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "bodyless-func",
+        "var"
+      ],
+      "doc": "Binds a body-less Go declaration to the external C or assembly symbol \u003cLinkName\u003e."
+    },
+    {
+      "name": "linkname",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cLinkName\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "func",
+        "var"
+      ],
+      "doc": "Emits the symbol under \u003cLinkName\u003e instead of its Go name."
+    },
+    {
+      "name": "linkage",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cLinkage\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "func",
+        "var"
+      ],
+      "doc": "Sets the symbol's linkage, such as weak, so an application or board package can override a default handler or hook."
+    },
+    {
+      "name": "align",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cBytes\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "var"
+      ],
+      "doc": "Sets the minimum alignment, a power of two in bytes, of a global variable, such as a DMA descriptor or vector table."
+    },
+    {
+      "name": "required",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func",
+        "var"
+      ],
+      "doc": "Keeps an unreferenced symbol from being removed by dead-code elimination or linker garbage collection."
+    },
+    {
+      "name": "nosplit",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func"
+      ],
+      "doc": "Marks the function nosplit."
+    },
+    {
+      "name": "nowritebarrier",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func"
+      ],
+      "doc": "Compiles the function without garbage-collector write barriers. Interrupt handlers get this automatically."
+    },
+    {
+      "name": "stacksize",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cBytes\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "func",
+        "go-statement"
+      ],
+      "doc": "Overrides the goroutine or coroutine stack size, rounded up to 8 bytes, for the function or for one go statement."
+    },
+    {
+      "name": "textoffset",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "\u003cBytes\u003e",
+      "minArgs": 1,
+      "maxArgs": 1,
+      "appliesTo": [
+        "file"
+      ],
+      "doc": "Offsets the image from the start of the text region, for example to leave room for a bootloader. Ignored with --no-bootloader."
+    },
+    {
+      "name": "define",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "\u003cNAME\u003e [VALUE]",
+      "minArgs": 1,
+      "maxArgs": -1,
+      "appliesTo": [
+        "file"
+      ],
+      "doc": "Passes -D\u003cNAME\u003e[=\u003cVALUE\u003e] when preprocessing linker scripts and assembling .s/.S files. VALUE is the rest of the line, verbatim. target.yaml regions and linkerDefines and the -D flag override it."
+    },
+    {
+      "name": "asset",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "\u003cPath\u003e [Args...]",
+      "minArgs": 1,
+      "maxArgs": -1,
+      "appliesTo": [
+        "var"
+      ],
+      "doc": "Runs SiGo's asset pipeline on \u003cPath\u003e and embeds the result in the variable."
+    },
+    {
+      "name": "embed",
+      "prefixes": [
+        "go"
+      ],
+      "syntax": "\u003cPatterns...\u003e",
+      "minArgs": 1,
+      "maxArgs": -1,
+      "appliesTo": [
+        "var"
+      ],
+      "doc": "Embeds files matching the patterns, as in standard Go."
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
+import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
+plugins {
+    id("org.jetbrains.kotlin.jvm")
+    id("org.jetbrains.changelog")
+    id("org.jetbrains.intellij.platform")
+}
+
+kotlin {
+    jvmToolchain(21)
+    compilerOptions {
+        // The oldest supported IDE (2025.1) bundles Kotlin 2.1.
+        apiVersion = KotlinVersion.KOTLIN_2_1
+        languageVersion = KotlinVersion.KOTLIN_2_1
+    }
+}
+
+dependencies {
+    testImplementation(libs.junit)
+
+    intellijPlatform {
+        create(providers.gradleProperty("platformType"), providers.gradleProperty("platformVersion"))
+        // GoLand bundles the Go plugin; the YAML and JSON plugins carry the
+        // target.yaml schema support.
+        bundledPlugin("org.jetbrains.plugins.go")
+        bundledPlugin("org.jetbrains.plugins.yaml")
+        bundledPlugin("com.intellij.modules.json")
+        testFramework(TestFrameworkType.Platform)
+        pluginVerifier()
+        zipSigner()
+    }
+}
+
+intellijPlatform {
+    pluginConfiguration {
+        ideaVersion {
+            sinceBuild = providers.gradleProperty("pluginSinceBuild")
+            untilBuild = provider { null }
+        }
+        changeNotes = provider {
+            changelog.renderItem(changelog.getOrNull(project.version.toString()) ?: changelog.getUnreleased(),
+                org.jetbrains.changelog.Changelog.OutputType.HTML)
+        }
+    }
+
+    pluginVerification {
+        ides {
+            create(IntelliJPlatformType.GoLand, providers.gradleProperty("platformVersion"))
+            create(IntelliJPlatformType.GoLand, providers.gradleProperty("latestGoLandVersion"))
+        }
+    }
+}
+
+// Run the plugin in the newest GoLand, and in IntelliJ IDEA with the Go
+// plugin from the Marketplace.
+intellijPlatformTesting {
+    runIde {
+        register("runGoLand") {
+            type = IntelliJPlatformType.GoLand
+            version = providers.gradleProperty("latestGoLandVersion")
+        }
+        register("runIdea") {
+            type = IntelliJPlatformType.IntellijIdea
+            version = providers.gradleProperty("latestIdeaVersion")
+            plugins {
+                compatiblePlugin("org.jetbrains.plugins.go")
+                compatiblePlugin("org.jetbrains.plugins.yaml")
+            }
+        }
+    }
+}

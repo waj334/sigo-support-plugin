@@ -1,0 +1,36 @@
+package dev.sigo.plugin.project
+
+import com.intellij.notification.NotificationAction
+import com.intellij.notification.NotificationType
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.startup.ProjectActivity
+import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.SigoNotifications
+import dev.sigo.plugin.settings.SigoSettings
+
+/**
+ * On project open: refreshes a configured SiGo project (restaging a stale
+ * SDK, rewriting the tags), and offers to configure a detected one.
+ */
+class SigoStartupActivity : ProjectActivity {
+    override suspend fun execute(project: Project) {
+        if (!SigoProjectDetector.isSigoProject(project)) return
+        val service = SigoProjectService.getInstance(project)
+        when {
+            service.isConfigured -> service.configure(quiet = true)
+            SigoSettings.getInstance().autoConfigure -> service.configure()
+            !service.declined -> offerConfiguration(project)
+        }
+    }
+
+    private fun offerConfiguration(project: Project) {
+        SigoNotifications.create(SigoBundle.message("detect.message"), NotificationType.INFORMATION)
+            .addAction(NotificationAction.createSimpleExpiring(SigoBundle.message("detect.configure")) {
+                SigoProjectService.getInstance(project).configure()
+            })
+            .addAction(NotificationAction.createSimpleExpiring(SigoBundle.message("detect.dismiss")) {
+                SigoProjectService.getInstance(project).declined = true
+            })
+            .notify(project)
+    }
+}

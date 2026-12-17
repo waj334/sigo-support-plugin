@@ -1,0 +1,67 @@
+<idea-plugin>
+    <id>dev.si-go.sigo-support-plugin</id>
+    <name>SiGo</name>
+    <vendor url="https://si-go.dev">SiGo</vendor>
+
+    <description><![CDATA[
+    Support for <a href="https://si-go.dev">SiGo</a>, the Go compiler for bare-metal microcontrollers.
+    <ul>
+      <li>Configures the project's Go SDK (GOROOT) from <code>sigoc root</code> and keeps it current.</li>
+      <li>Sets the Go build tags of the active SiGo target, chosen from the status bar.</li>
+      <li>Completion, quick documentation and inspections for <code>//sigo:</code> directives.</li>
+      <li>A JSON Schema for <code>target.yaml</code>.</li>
+      <li>Builds the active target and shows <code>sigoc</code> diagnostics in the Build tool window and the editor.</li>
+    </ul>
+    Requires <code>sigoc</code> and the Go plugin (GoLand, or IntelliJ IDEA Ultimate).
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.json</depends>
+    <depends>org.jetbrains.plugins.go</depends>
+
+    <resource-bundle>messages.SigoBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <notificationGroup id="SiGo" displayType="BALLOON" key="notification.group"/>
+
+        <applicationConfigurable parentId="language" instance="dev.sigo.plugin.settings.SigoConfigurable"
+                                 id="dev.sigo.plugin.settings" key="plugin.name"/>
+
+        <postStartupActivity implementation="dev.sigo.plugin.project.SigoStartupActivity"/>
+        <statusBarWidgetFactory id="SigoTarget" implementation="dev.sigo.plugin.target.SigoTargetWidgetFactory"
+                                order="first"/>
+
+        <completion.contributor language="go"
+                                implementationClass="dev.sigo.plugin.lang.SigoDirectiveCompletionContributor"/>
+        <typedHandler implementation="dev.sigo.plugin.lang.SigoDirectiveTypedHandler"/>
+        <lang.documentationProvider language="go" order="first"
+                                    implementationClass="dev.sigo.plugin.lang.SigoDirectiveDocumentationProvider"/>
+        <localInspection language="go" shortName="SigoDirective" key="inspection.directive.name"
+                         groupKey="inspection.group" enabledByDefault="true" level="WARNING"
+                         implementationClass="dev.sigo.plugin.lang.SigoDirectiveInspection"/>
+        <daemon.highlightInfoFilter implementation="dev.sigo.plugin.lang.SigoMissingBodyFilter"/>
+
+        <externalAnnotator language="go" implementationClass="dev.sigo.plugin.build.SigoExternalAnnotator"/>
+
+        <errorHandler implementation="com.intellij.diagnostic.JetBrainsMarketplaceErrorReportSubmitter"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="JavaScript.JsonSchema">
+        <ProviderFactory implementation="dev.sigo.plugin.yaml.SigoTargetSchemaProviderFactory"/>
+    </extensions>
+
+    <projectListeners>
+        <listener class="dev.sigo.plugin.build.SigoSaveListener"
+                  topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
+    </projectListeners>
+
+    <actions>
+        <action id="Sigo.Configure" class="dev.sigo.plugin.SigoConfigureAction">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="Sigo.OpenSettings" class="dev.sigo.plugin.SigoOpenSettingsAction" icon="AllIcons.General.Settings"/>
+        <action id="Sigo.Build" class="dev.sigo.plugin.SigoBuildAction" icon="AllIcons.Actions.Compile">
+            <add-to-group group-id="BuildMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>
