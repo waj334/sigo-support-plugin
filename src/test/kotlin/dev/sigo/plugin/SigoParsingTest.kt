@@ -60,3 +60,12 @@ class SigoParsingTest {
         assertEquals(project, cpu.workDir(project))
     }
 }
+
+class SigoTerminalTextTest {
+    @org.junit.Test
+    fun appliesBackspacesAndCarriageReturns() {
+        val jlink = "Verifying flash   [000%]\b\b\b\b\b010%]\b\b\b\b\b100%] Done."
+        org.junit.Assert.assertEquals("Verifying flash   [100%] Done.", dev.sigo.plugin.run.SigoRunState.terminalText(jlink))
+        org.junit.Assert.assertEquals("50%", dev.sigo.plugin.run.SigoRunState.terminalText("10%\r50%"))
+    }
+}

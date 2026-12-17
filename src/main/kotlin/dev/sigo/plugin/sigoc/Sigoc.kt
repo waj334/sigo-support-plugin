@@ -137,4 +137,13 @@ object Sigoc {
 
     /** The target.yaml JSON Schema, as text. */
     fun targetSchema(workDir: Path?): String = runText(workDir, "schema", "target")
+
+    /** Attached boards, serial ports, bootloaders and probes. */
+    fun devices(): List<ConnectedDevice> = runJson<DeviceList>(null, "devices", "--json", timeoutMs = 20_000).devices
+
+    /** The installation checks; FAIL items break builds. */
+    fun doctor(): List<DoctorItem> {
+        val text = runText(null, "doctor", "--json", timeoutMs = 60_000)
+        return gson.fromJson(text, Array<DoctorItem>::class.java)?.toList().orEmpty()
+    }
 }

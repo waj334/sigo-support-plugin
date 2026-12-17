@@ -20,6 +20,10 @@ class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State())
 
         /** Build the active target after .go files are saved and show its diagnostics in the editor. */
         var diagnosticsOnSave by property(false)
+
+        /** Serial console defaults: baud rate and the line ending Enter sends (lf, cr or crlf). */
+        var consoleBaud by property(115200)
+        var consoleEol by string("lf")
     }
 
     var sigocPath: String
@@ -38,6 +42,18 @@ class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State())
         get() = state.diagnosticsOnSave
         set(value) {
             state.diagnosticsOnSave = value
+        }
+
+    var consoleBaud: Int
+        get() = state.consoleBaud
+        set(value) {
+            state.consoleBaud = value
+        }
+
+    var consoleEol: String
+        get() = state.consoleEol ?: "lf"
+        set(value) {
+            state.consoleEol = value
         }
 
     companion object {

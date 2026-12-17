@@ -1,0 +1,121 @@
+package dev.sigo.plugin
+
+import com.intellij.execution.process.ProcessOutputTypes
+import com.intellij.execution.testframework.sm.runner.GeneralIdBasedToSMTRunnerEventsConvertor
+import com.intellij.execution.testframework.sm.runner.SMTestProxy
+import com.intellij.execution.executors.DefaultRunExecutor
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.sigo.plugin.run.SigoCommand
+import dev.sigo.plugin.run.SigoRunConfiguration
+import dev.sigo.plugin.run.SigoRunConfigurationType
+import dev.sigo.plugin.run.SigoRunKind
+import dev.sigo.plugin.run.SigoRunOptions
+import dev.sigo.plugin.run.SigoTestConsoleProperties
+import dev.sigo.plugin.run.SigoTestEventsConverter
+import dev.sigo.plugin.target.SigoTarget
+
+class SigoRunTest : BasePlatformTestCase() {
+    private fun options(kind: SigoRunKind, setup: SigoRunOptions.() -> Unit = {}) =
+        SigoRunOptions().apply { this.kind = kind.id; setup() }
+
+    fun testFlashUsesTheActiveTargetAndTheToolbarDevice() {
+        val active = SigoTarget(configFile = "/p/target.yaml", core = "cm7")
+        assertEquals(
+            listOf("flash", "--json", "--no-tui", "/p/target.yaml", "--core", "cm7", "--device-id", "602001721"),
+            SigoCommand.args(SigoRunKind.FLASH, options(SigoRunKind.FLASH), active, "602001721"),
+        )
+    }
+
+    fun testFlashOptions() {
+        val o = options(SigoRunKind.FLASH) {
+            useActiveTarget = false
+            cpu = "rp2040"
+            float = "softfp"
+            opt = "s"
+            debugInfo = true
+            programmer = "uf2"
+            deviceId = "/media/RPI-RP2"
+            erase = "chip"
+            verify = false
+            extraArgs = "--size -D FOO=\"a b\""
+            packages = "./cmd/blink"
+        }
+        assertEquals(
+            listOf(
+                "flash", "--json", "--no-tui", "--cpu", "rp2040", "--float", "softfp", "-O", "s", "-g",
+                "-p", "uf2", "--device-id", "/media/RPI-RP2", "--erase", "chip", "--verify=false",
+                "--size", "-D", "FOO=a b", "./cmd/blink",
+            ),
+            SigoCommand.args(SigoRunKind.FLASH, o, null, "ignored"),
+        )
+    }
+
+    fun testBuildHasNoFlashFlags() {
+        val o = options(SigoRunKind.BUILD) { programmer = "jlink"; verify = false }
+        assertEquals(
+            listOf("build", "--json", "--no-tui", "/p/target.yaml"),
+            SigoCommand.args(SigoRunKind.BUILD, o, SigoTarget(configFile = "/p/target.yaml"), "602001721"),
+        )
+    }
+
+    /** Tests run in QEMU by default, so no target, programmer or device. */
+    fun testTestsDefaultToQemu() {
+        val o = options(SigoRunKind.TEST) { useActiveTarget = false; runPattern = "^TestAdd$"; short = true }
+        assertEquals(
+            listOf("test", "--json", "--no-tui", "--run", "^TestAdd$", "--short"),
+            SigoCommand.args(SigoRunKind.TEST, o, SigoTarget(configFile = "/p/target.yaml"), "602001721"),
+        )
+    }
+
+    fun testTestsOnHardware() {
+        val o = options(SigoRunKind.TEST) { useActiveTarget = true; timeout = "5m" }
+        assertEquals(
+            listOf("test", "--json", "--no-tui", "--config", "/p/target.yaml", "--probe", "602001721", "--timeout", "5m"),
+            SigoCommand.args(SigoRunKind.TEST, o, SigoTarget(configFile = "/p/target.yaml", core = "cm7"), "602001721"),
+        )
+    }
+
+    /** Real `sigoc test --json` output becomes a package suite with tests and subtests. */
+    fun testTestEventsBuildTheTree() {
+        val type = SigoRunConfigurationType.getInstance()
+        val config = type.test.createTemplateConfiguration(project) as SigoRunConfiguration
+        val properties = SigoTestConsoleProperties(config, DefaultRunExecutor.getRunExecutorInstance())
+        val root = SMTestProxy.SMRootTestProxy()
+        val processor = GeneralIdBasedToSMTRunnerEventsConvertor(project, root, "SiGo")
+        val converter = SigoTestEventsConverter("SiGo", properties)
+        converter.setProcessor(processor)
+        processor.onStartTesting()
+        converter.onStartTesting()
+        val lines = javaClass.getResourceAsStream("/sigoc-test.jsonl")!!.bufferedReader().readLines()
+        for (line in lines) converter.process(line + "\n", ProcessOutputTypes.STDOUT)
+        converter.flushBufferOnProcessTermination(1)
+        processor.onFinishTesting()
+
+        fun describe(p: SMTestProxy, depth: Int = 0): List<String> {
+            val state = when {
+                p.isIgnored -> "skip"
+                p.isDefect -> "fail"
+                p.isPassed -> "pass"
+                else -> "?"
+            }
+            val self = if (depth == 0) emptyList() else listOf("  ".repeat(depth - 1) + "${p.name} $state")
+            return self + p.children.flatMap { describe(it, depth + 1) }
+        }
+        assertEquals(
+            listOf(
+                "example.com/tmod/calc fail",
+                "  TestAdd pass",
+                "  TestFails fail",
+                "  TestSkip skip",
+                "  TestSub fail",
+                "    one pass",
+                "    two fail",
+            ).joinToString("\n"),
+            describe(root).joinToString("\n"),
+        )
+        val fails = root.children.single().children.first { it.name == "TestFails" }
+        assertTrue(fails.locationUrl, fails.locationUrl!!.endsWith("/work/tmod/calc#TestFails"))
+        val two = root.children.single().children.first { it.name == "TestSub" }.children.first { it.name == "two" }
+        assertEquals("sigo_qn:///work/tmod/calc#TestSub/two", two.locationUrl)
+    }
+}

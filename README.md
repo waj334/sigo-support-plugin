@@ -18,6 +18,16 @@ microcontrollers, in GoLand and in IntelliJ IDEA Ultimate with the Go plugin.
   its progress and diagnostics in the Build tool window. With
   *Show sigoc diagnostics after saving* on, saved `.go` files trigger a build
   whose errors are marked in the editor.
+- **Run configurations:** *SiGo Flash*, *SiGo Build* and *SiGo Test*, created
+  from `func main`, a `target.yaml` (gutter icon on `cpu:` / `cores:`) or a
+  test function. Multi-core targets build one core or all of them into one
+  image. Tests run in QEMU, or on the board, in the IDE's test runner.
+- **Devices:** a toolbar picker lists attached boards, probes and serial ports
+  and chooses the one SiGo Flash and Test program. When several devices match,
+  a notification offers each one.
+- **Serial console:** the *SiGo Console* tool window monitors serial ports, one
+  tab each. It pauses while a board is flashed over USB and reconnects when the
+  board comes back, even under a new port name.
 <!-- Plugin description end -->
 
 ## Requirements
@@ -41,7 +51,11 @@ their JSON:
 | `sigoc ide directives` | directive completion, docs and inspections (a copy is bundled for when `sigoc` is missing) |
 | `sigoc schema target` | the `target.yaml` schema (a copy is bundled) |
 | `sigoc targets --json` | the "Other CPU…" list |
-| `sigoc build --json` | builds and diagnostics |
+| `sigoc build --json` / `flash --json` | builds, flashing and diagnostics |
+| `sigoc test --json` | tests, as `testPackage` and `test` events |
+| `sigoc devices --json` | the device picker |
+| `sigoc monitor` | the serial console (bytes on stdin/stdout, status on stderr) |
+| `sigoc doctor --json` | a warning when the installation is broken |
 
 The Go plugin settings it writes are the project's GOROOT (`GoSdkService`,
 stored in `.idea/workspace.xml`) and each module's build target

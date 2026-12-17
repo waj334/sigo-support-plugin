@@ -87,3 +87,39 @@ data class TargetSummary(
 
 /** `{"error": "..."}`, which a failing JSON command prints. */
 data class ErrorDocument(val error: String = "")
+
+/** `sigoc devices --json`. */
+data class DeviceList(val devices: List<ConnectedDevice> = emptyList())
+
+data class ConnectedDevice(
+    /** What --device-id and --probe accept. */
+    val id: String = "",
+    val port: String = "",
+    val vid: String = "",
+    val pid: String = "",
+    val serial: String = "",
+    val product: String = "",
+    /** probe, serial, uf2, halfkay, dfu, … */
+    val kind: String = "",
+    val programmers: List<String> = emptyList(),
+    val debugBackends: List<String> = emptyList(),
+    /** Whether the device has a serial port to open as a console. */
+    val console: Boolean = false,
+) {
+    /** "J-Link PLUS (602001721)". */
+    val label: String
+        get() = when {
+            product.isNotEmpty() && id.isNotEmpty() && id != product -> "$product ($id)"
+            product.isNotEmpty() -> product
+            else -> id
+        }
+}
+
+/** One check of `sigoc doctor --json`. */
+data class DoctorItem(
+    val name: String = "",
+    /** OK, WARN, INFO or FAIL. */
+    val status: String = "",
+    val required: Boolean = false,
+    val detail: String = "",
+)

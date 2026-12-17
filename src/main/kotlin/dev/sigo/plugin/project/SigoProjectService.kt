@@ -13,6 +13,7 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.guessProjectDir
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.util.messages.Topic
 import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.SigoNotifications
@@ -113,6 +114,7 @@ class SigoProjectService(private val project: Project) :
                 SigoBundle.message("sigoc.too.old", version.sigoc, version.ideInterface, Sigoc.MIN_IDE_INTERFACE)
             )
         }
+        checkInstallation(indicator)
         indicator.text = SigoBundle.message("configure.progress.target")
         val dir = target?.workDir(projectDir ?: Paths.get(".")) ?: projectDir
             ?: throw SigocException("the project has no directory")
@@ -123,6 +125,30 @@ class SigoProjectService(private val project: Project) :
         }
         return info
     }
+
+    /**
+     * Runs `sigoc doctor` once per IDE session and warns about failed checks
+     * (a missing toolchain or sysroot), which would otherwise only show up as
+     * build errors.
+     */
+    private fun checkInstallation(indicator: ProgressIndicator) {
+        if (doctorChecked) return
+        doctorChecked = true
+        indicator.text = SigoBundle.message("configure.progress.doctor")
+        val failed = try {
+            Sigoc.doctor().filter { it.status == "FAIL" }
+        } catch (e: SigocException) {
+            LOG.info("sigoc doctor failed", e)
+            return
+        }
+        if (failed.isNotEmpty()) {
+            val items = failed.joinToString("") { "<li>${it.name}: ${StringUtil.escapeXmlEntities(it.detail)}</li>" }
+            SigoNotifications.warning(project, SigoBundle.message("configure.doctor.failed", items))
+        }
+    }
+
+    @Volatile
+    private var doctorChecked = false
 
     private fun apply(target: SigoTarget?, info: IdeInfo, quiet: Boolean) {
         GoIntegration.setSdkHome(project, info.sdkRoot)

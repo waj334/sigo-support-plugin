@@ -13,4 +13,9 @@
 - No "missing function body" error on `//sigo:extern` / `//sigo:linkage` functions.
 - JSON Schema for `target.yaml`.
 - *Build SiGo Target* with progress and diagnostics in the Build tool window, and optional diagnostics after saving.
-- Settings: `sigoc` path, automatic configuration, diagnostics after saving.
+- Settings: `sigoc` path, automatic configuration, diagnostics after saving, serial console defaults.
+- SiGo Flash, Build and Test run configurations, created from `func main`, `target.yaml` and test functions.
+- Tests run in QEMU or on the board and show in the test runner.
+- A toolbar device picker.
+- The SiGo Console tool window, which reconnects after flashing.
+- A warning when `sigoc doctor` reports failed checks.

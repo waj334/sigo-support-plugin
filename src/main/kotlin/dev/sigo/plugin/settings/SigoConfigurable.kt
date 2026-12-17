@@ -7,10 +7,13 @@ import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.bindSelected
+import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
 import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.console.SigoConsoleDialogs
 import dev.sigo.plugin.sigoc.Sigoc
 import dev.sigo.plugin.sigoc.SigocException
 
@@ -42,6 +45,18 @@ class SigoConfigurable : BoundConfigurable(SigoBundle.message("plugin.name")) {
                 checkBox(SigoBundle.message("settings.diagnostics.on.save"))
                     .bindSelected(settings::diagnosticsOnSave)
                     .comment(SigoBundle.message("settings.diagnostics.on.save.comment"))
+            }
+        }
+        group(SigoBundle.message("settings.group.console")) {
+            row(SigoBundle.message("settings.console.baud")) {
+                comboBox(SigoConsoleDialogs.BAUD_RATES).bindItem(
+                    { settings.consoleBaud }, { settings.consoleBaud = it ?: 115200 },
+                ).applyToComponent { isEditable = true }
+            }
+            row(SigoBundle.message("settings.console.eol")) {
+                comboBox(SigoConsoleDialogs.EOLS, textListCellRenderer { it?.uppercase() }).bindItem(
+                    { settings.consoleEol }, { settings.consoleEol = it ?: "lf" },
+                ).comment(SigoBundle.message("settings.console.eol.comment"))
             }
         }
     }

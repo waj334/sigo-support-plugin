@@ -11,6 +11,8 @@
       <li>Completion, quick documentation and inspections for <code>//sigo:</code> directives.</li>
       <li>A JSON Schema for <code>target.yaml</code>.</li>
       <li>Builds the active target and shows <code>sigoc</code> diagnostics in the Build tool window and the editor.</li>
+      <li>SiGo Build, Flash and Test run configurations, with a device picker on the toolbar; tests run in QEMU or on the board.</li>
+      <li>A serial console that reconnects after flashing.</li>
     </ul>
     Requires <code>sigoc</code> and the Go plugin (GoLand, or IntelliJ IDEA Ultimate).
     ]]></description>
@@ -18,6 +20,7 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.json</depends>
     <depends>org.jetbrains.plugins.go</depends>
+    <depends optional="true" config-file="sigo-yaml.xml">org.jetbrains.plugins.yaml</depends>
 
     <resource-bundle>messages.SigoBundle</resource-bundle>
 
@@ -43,6 +46,13 @@
 
         <externalAnnotator language="go" implementationClass="dev.sigo.plugin.build.SigoExternalAnnotator"/>
 
+        <configurationType implementation="dev.sigo.plugin.run.SigoRunConfigurationType"/>
+        <runConfigurationProducer implementation="dev.sigo.plugin.run.SigoFlashConfigurationProducer"/>
+        <runConfigurationProducer implementation="dev.sigo.plugin.run.SigoTestConfigurationProducer"/>
+
+        <toolWindow id="SiGo Console" anchor="bottom" icon="AllIcons.Nodes.Console" canCloseContents="true"
+                    factoryClass="dev.sigo.plugin.console.SigoConsoleToolWindowFactory"/>
+
         <errorHandler implementation="com.intellij.diagnostic.JetBrainsMarketplaceErrorReportSubmitter"/>
     </extensions>
 
@@ -62,6 +72,13 @@
         <action id="Sigo.OpenSettings" class="dev.sigo.plugin.SigoOpenSettingsAction" icon="AllIcons.General.Settings"/>
         <action id="Sigo.Build" class="dev.sigo.plugin.SigoBuildAction" icon="AllIcons.Actions.Compile">
             <add-to-group group-id="BuildMenu" anchor="last"/>
+        </action>
+        <action id="Sigo.OpenConsole" class="dev.sigo.plugin.console.SigoOpenConsoleAction" icon="AllIcons.Nodes.Console">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="Sigo.Device" class="dev.sigo.plugin.device.SigoDeviceComboAction">
+            <add-to-group group-id="MainToolbarRight" anchor="before" relative-to-action="NewUiRunWidget"/>
+            <add-to-group group-id="ToolbarRunGroup" anchor="first"/>
         </action>
     </actions>
 </idea-plugin>

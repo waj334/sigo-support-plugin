@@ -1,7 +1,6 @@
 package dev.sigo.plugin.build
 
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import com.intellij.build.BuildViewManager
 import com.intellij.build.DefaultBuildDescriptor
 import com.intellij.build.FilePosition
@@ -24,7 +23,10 @@ import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.SigoNotifications
 import dev.sigo.plugin.project.SigoProjectService
 import dev.sigo.plugin.sigoc.Sigoc
+import dev.sigo.plugin.sigoc.SigocEvents
 import dev.sigo.plugin.sigoc.SigocException
+import dev.sigo.plugin.sigoc.int
+import dev.sigo.plugin.sigoc.str
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -114,13 +116,7 @@ class SigoBuildService(private val project: Project) : Disposable {
                     "log" -> view?.output(event.str("line"))
                     "progress" -> view?.progress(event.str("core"), event.str("phase"), event.str("status"))
                     "diagnostic" -> {
-                        val d = SigoDiagnostic(
-                            file = normalize(event.str("file")),
-                            line = event.int("line"),
-                            column = event.int("column"),
-                            severity = event.str("severity").ifEmpty { "error" },
-                            message = event.str("message"),
-                        )
+                        val d = diagnosticOf(event)!!
                         found.getOrPut(d.file) { mutableListOf() } += d
                         view?.diagnostic(d)
                     }
@@ -144,6 +140,15 @@ class SigoBuildService(private val project: Project) : Disposable {
             view?.finish(ok, error)
         }
 
+        publishDiagnostics(found)
+    }
+
+    /**
+     * Replaces the diagnostics the editor shows with [found], the
+     * diagnostics of a finished build, from this service or a run
+     * configuration.
+     */
+    fun publishDiagnostics(found: Map<String, List<SigoDiagnostic>>) {
         val touched = diagnostics.keys + found.keys
         diagnostics.clear()
         diagnostics.putAll(found)
@@ -230,15 +235,20 @@ class SigoBuildService(private val project: Project) : Disposable {
 
         fun getInstance(project: Project): SigoBuildService = project.service()
 
-        private fun parse(line: String): JsonObject? =
-            runCatching { JsonParser.parseString(line).takeIf { it.isJsonObject }?.asJsonObject }.getOrNull()
+        private fun parse(line: String): JsonObject? = SigocEvents.parse(line)
 
-        private fun JsonObject.str(key: String): String =
-            get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        internal fun normalize(path: String): String = FileUtil.toSystemIndependentName(path)
 
-        private fun JsonObject.int(key: String): Int =
-            get(key)?.takeIf { it.isJsonPrimitive }?.asNumber?.toInt() ?: 0
-
-        private fun normalize(path: String): String = FileUtil.toSystemIndependentName(path)
+        /** A diagnostic event, or null when [event] isn't one. */
+        internal fun diagnosticOf(event: JsonObject): SigoDiagnostic? {
+            if (event.str("event") != "diagnostic") return null
+            return SigoDiagnostic(
+                file = normalize(event.str("file")),
+                line = event.int("line"),
+                column = event.int("column"),
+                severity = event.str("severity").ifEmpty { "error" },
+                message = event.str("message"),
+            )
+        }
     }
 }

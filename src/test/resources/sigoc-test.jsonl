@@ -1,0 +1,39 @@
+{"command":"test","event":"start","ideInterface":1}
+{"action":"start","dir":"/work/tmod/calc","event":"testPackage","package":"example.com/tmod/calc"}
+{"event":"progress","phase":"Resolving target platform","status":"started"}
+{"detail":"mps2an500 (armv7em-none-eabihf)","durationMs":1117,"event":"progress","phase":"Resolving target platform","status":"done"}
+{"event":"progress","phase":"Parsing packages","status":"started"}
+{"durationMs":138,"event":"progress","phase":"Parsing packages","status":"done"}
+{"event":"progress","phase":"Compiling C preamble","status":"started"}
+{"durationMs":16,"event":"progress","phase":"Compiling C preamble","status":"done"}
+{"event":"progress","phase":"Building Go IR","status":"started"}
+{"durationMs":206,"event":"progress","phase":"Building Go IR","status":"done"}
+{"event":"progress","phase":"Optimizing Go IR","status":"started"}
+{"durationMs":926,"event":"progress","phase":"Optimizing Go IR","status":"done"}
+{"event":"progress","phase":"Translating Go IR to LLVM IR","status":"started"}
+{"durationMs":147,"event":"progress","phase":"Translating Go IR to LLVM IR","status":"done"}
+{"event":"progress","phase":"Optimizing LLVM IR","status":"started"}
+{"durationMs":19,"event":"progress","phase":"Optimizing LLVM IR","status":"done"}
+{"event":"progress","phase":"Linking firmware image","status":"started"}
+{"durationMs":677,"event":"progress","phase":"Linking firmware image","status":"done"}
+{"durationMs":3308,"event":"progress","phase":"Build","status":"done"}
+{"event":"artifact","format":"elf","path":"/tmp/sigo-test/calc.test.elf"}
+{"action":"run","event":"test","package":"example.com/tmod/calc","test":"TestAdd"}
+{"action":"output","event":"test","output":"added\n","package":"example.com/tmod/calc","test":"TestAdd"}
+{"action":"pass","elapsed":0.01,"event":"test","package":"example.com/tmod/calc","test":"TestAdd"}
+{"action":"run","event":"test","package":"example.com/tmod/calc","test":"TestFails"}
+{"action":"output","event":"test","output":"want 5, got 4\n","package":"example.com/tmod/calc","test":"TestFails"}
+{"action":"fail","elapsed":0.01,"event":"test","package":"example.com/tmod/calc","test":"TestFails"}
+{"action":"run","event":"test","package":"example.com/tmod/calc","test":"TestSkip"}
+{"action":"output","event":"test","output":"not here\n","package":"example.com/tmod/calc","test":"TestSkip"}
+{"action":"skip","elapsed":0,"event":"test","package":"example.com/tmod/calc","test":"TestSkip"}
+{"action":"run","event":"test","package":"example.com/tmod/calc","test":"TestSub"}
+{"action":"run","event":"test","package":"example.com/tmod/calc","test":"TestSub/one"}
+{"action":"pass","elapsed":0,"event":"test","package":"example.com/tmod/calc","test":"TestSub/one"}
+{"action":"run","event":"test","package":"example.com/tmod/calc","test":"TestSub/two"}
+{"action":"output","event":"test","output":"sub failed\n","package":"example.com/tmod/calc","test":"TestSub/two"}
+{"action":"fail","elapsed":0,"event":"test","package":"example.com/tmod/calc","test":"TestSub/two"}
+{"action":"fail","elapsed":0,"event":"test","package":"example.com/tmod/calc","test":"TestSub"}
+{"action":"output","event":"test","output":"FAIL\n","package":"example.com/tmod/calc"}
+{"action":"fail","dir":"/work/tmod/calc","elapsed":0.071999342,"event":"testPackage","package":"example.com/tmod/calc"}
+{"error":"FAIL","event":"done","ok":false}

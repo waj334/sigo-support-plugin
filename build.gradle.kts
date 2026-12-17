@@ -71,3 +71,11 @@ intellijPlatformTesting {
         }
     }
 }
+
+// The sigoc and hardware integration tests read these; as inputs, changing
+// them reruns the tests instead of restoring a cached result.
+tasks.test {
+    for (name in listOf("SIGOC", "SIGO_EXAMPLE", "SIGO_FLASH_DIR", "SIGO_FLASH_DEVICE")) {
+        inputs.property(name, providers.environmentVariable(name).orElse(""))
+    }
+}
