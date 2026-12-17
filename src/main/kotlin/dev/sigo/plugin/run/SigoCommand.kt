@@ -13,6 +13,34 @@ object SigoCommand {
         "espserial", "esptool", "nrfdfu", "qemu",
     )
 
+    /** `sigoc gdb` debug backends. */
+    val DEBUG_BACKENDS = listOf("jlink", "openocd", "probe-rs", "qemu", "usb-stub", "esp-usb-jtag", "cmsis-dap")
+
+    /**
+     * The `sigoc gdb` arguments of a debug session (`sigoc dap` takes them in
+     * its launch request). A Flash configuration debugs with its target and
+     * device; its programmer only when it is also a debug backend.
+     */
+    fun debugArgs(kind: SigoRunKind, o: SigoRunOptions, active: SigoTarget?, selectedDevice: String?): List<String> = buildList {
+        val target = when {
+            o.useActiveTarget -> active
+            !o.configFile.isNullOrEmpty() -> SigoTarget(configFile = o.configFile, core = o.core)
+            !o.cpu.isNullOrEmpty() -> SigoTarget(cpu = o.cpu, float = o.float)
+            else -> null
+        }
+        target?.let { addAll(it.buildArgs()) }
+        o.opt?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("-O", it)) }
+        o.programmer?.takeIf { it.isNotEmpty() && (kind == SigoRunKind.DEBUG || it in DEBUG_BACKENDS) }?.let { addAll(listOf("-p", it)) }
+        val device = o.deviceId?.takeIf { it.isNotEmpty() } ?: selectedDevice?.takeIf { it.isNotEmpty() }
+        device?.let { addAll(listOf("--device-id", it)) }
+        if (kind == SigoRunKind.DEBUG) {
+            o.remote?.takeIf { it.isNotBlank() }?.let { addAll(listOf("--remote", it.trim())) }
+            if (!o.goroutines) add("--no-goroutines")
+            o.extraArgs?.takeIf { it.isNotBlank() }?.let { addAll(ParametersListUtil.parse(it)) }
+        }
+        o.packages?.takeIf { it.isNotBlank() }?.let { addAll(ParametersListUtil.parse(it)) }
+    }
+
     /**
      * The arguments after `sigoc`. [active] is the status bar's target, used
      * when the options say so; [selectedDevice] is the toolbar's device, used

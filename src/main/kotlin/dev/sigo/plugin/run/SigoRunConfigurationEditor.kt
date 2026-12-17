@@ -72,20 +72,43 @@ class SigoRunConfigurationEditor(private val project: Project, private val kind:
                 comboBox(listOf("", "0", "1", "2", "3", "s", "z")).bindItem({ model.opt.orEmpty() }, { model.opt = it.orEmpty() })
                     .applyToComponent { isEditable = true }
                     .comment(SigoBundle.message("run.editor.opt.comment"))
-                checkBox(SigoBundle.message("run.editor.debug")).bindSelected({ model.debugInfo }, { model.debugInfo = it })
+                if (kind != SigoRunKind.DEBUG) {
+                    checkBox(SigoBundle.message("run.editor.debug")).bindSelected({ model.debugInfo }, { model.debugInfo = it })
+                }
             }
         }
 
         if (kind != SigoRunKind.BUILD) {
-            group(SigoBundle.message(if (kind == SigoRunKind.TEST) "run.editor.hardware" else "run.editor.flash")) {
-                row(SigoBundle.message("run.editor.programmer")) {
-                    comboBox(listOf("") + SigoCommand.PROGRAMMERS).bindItem({ model.programmer.orEmpty() }, { model.programmer = it.orEmpty().trim() })
+            val debug = kind == SigoRunKind.DEBUG
+            val title = when (kind) {
+                SigoRunKind.TEST -> "run.editor.hardware"
+                SigoRunKind.DEBUG -> "run.editor.debugging"
+                else -> "run.editor.flash"
+            }
+            group(SigoBundle.message(title)) {
+                row(SigoBundle.message(if (debug) "run.editor.backend" else "run.editor.programmer")) {
+                    comboBox(listOf("") + if (debug) SigoCommand.DEBUG_BACKENDS else SigoCommand.PROGRAMMERS)
+                        .bindItem({ model.programmer.orEmpty() }, { model.programmer = it.orEmpty().trim() })
                         .applyToComponent { isEditable = true }
-                        .comment(SigoBundle.message("run.editor.programmer.comment"))
+                        .comment(SigoBundle.message(if (debug) "run.editor.backend.comment" else "run.editor.programmer.comment"))
                 }
                 row(SigoBundle.message("run.editor.device")) {
                     textField().bindText({ model.deviceId.orEmpty() }, { model.deviceId = it.trim() })
                         .comment(SigoBundle.message("run.editor.device.comment"))
+                }
+                if (debug) {
+                    row(SigoBundle.message("run.editor.remote")) {
+                        textField().bindText({ model.remote.orEmpty() }, { model.remote = it.trim() })
+                            .comment(SigoBundle.message("run.editor.remote.comment"))
+                    }
+                    row {
+                        checkBox(SigoBundle.message("run.editor.attach")).bindSelected({ model.attach }, { model.attach = it })
+                            .comment(SigoBundle.message("run.editor.attach.comment"))
+                    }
+                    row {
+                        checkBox(SigoBundle.message("run.editor.stop.on.entry")).bindSelected({ model.stopOnEntry }, { model.stopOnEntry = it })
+                        checkBox(SigoBundle.message("run.editor.goroutines")).bindSelected({ model.goroutines }, { model.goroutines = it })
+                    }
                 }
                 if (kind == SigoRunKind.FLASH) {
                     row(SigoBundle.message("run.editor.erase")) {

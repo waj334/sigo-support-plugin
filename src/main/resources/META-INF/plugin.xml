@@ -49,6 +49,11 @@
         <configurationType implementation="dev.sigo.plugin.run.SigoRunConfigurationType"/>
         <runConfigurationProducer implementation="dev.sigo.plugin.run.SigoFlashConfigurationProducer"/>
         <runConfigurationProducer implementation="dev.sigo.plugin.run.SigoTestConfigurationProducer"/>
+        <programRunner implementation="dev.sigo.plugin.debug.SigoDebugRunner"/>
+        <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoAsmLineBreakpointType"/>
+        <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoFunctionBreakpointType"/>
+        <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoPanicBreakpointType"/>
+        <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoHardFaultBreakpointType"/>
 
         <toolWindow id="SiGo Console" anchor="bottom" icon="AllIcons.Nodes.Console" canCloseContents="true"
                     factoryClass="dev.sigo.plugin.console.SigoConsoleToolWindowFactory"/>

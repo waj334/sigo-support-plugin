@@ -50,6 +50,37 @@ class SigoRunTest : BasePlatformTestCase() {
         )
     }
 
+    fun testDebugArgs() {
+        val o = options(SigoRunKind.DEBUG) {
+            programmer = "usb-stub"
+            remote = " 127.0.0.1:2331 "
+            goroutines = false
+            extraArgs = "--speed 1000"
+            packages = "./cmd/blink"
+        }
+        assertEquals(
+            listOf(
+                "/p/target.yaml", "--core", "cm7", "-p", "usb-stub", "--device-id", "602001721",
+                "--remote", "127.0.0.1:2331", "--no-goroutines", "--speed", "1000", "./cmd/blink",
+            ),
+            SigoCommand.debugArgs(SigoRunKind.DEBUG, o, SigoTarget(configFile = "/p/target.yaml", core = "cm7"), "602001721"),
+        )
+    }
+
+    fun testFlashDebugsWithItsTargetAndDevice() {
+        // A flash-only programmer and flash flags don't reach the debugger.
+        val o = options(SigoRunKind.FLASH) { programmer = "uf2"; extraArgs = "--size"; erase = "chip" }
+        assertEquals(
+            listOf("/p/target.yaml", "--device-id", "E6614103"),
+            SigoCommand.debugArgs(SigoRunKind.FLASH, o, SigoTarget(configFile = "/p/target.yaml"), "E6614103"),
+        )
+        o.programmer = "jlink"
+        assertEquals(
+            listOf("/p/target.yaml", "-p", "jlink", "--device-id", "E6614103"),
+            SigoCommand.debugArgs(SigoRunKind.FLASH, o, SigoTarget(configFile = "/p/target.yaml"), "E6614103"),
+        )
+    }
+
     fun testBuildHasNoFlashFlags() {
         val o = options(SigoRunKind.BUILD) { programmer = "jlink"; verify = false }
         assertEquals(

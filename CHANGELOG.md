@@ -19,3 +19,4 @@
 - A toolbar device picker.
 - The SiGo Console tool window, which reconnects after flashing.
 - A warning when `sigoc doctor` reports failed checks.
+- Debugging through `sigoc dap`: SiGo Debug configurations (launch or attach), Debug for SiGo Flash configurations, Go line breakpoints, function, assembly line, panic and hard fault breakpoints, goroutines as threads, variables, watches and set value.

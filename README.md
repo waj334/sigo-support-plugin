@@ -28,6 +28,12 @@ microcontrollers, in GoLand and in IntelliJ IDEA Ultimate with the Go plugin.
 - **Serial console:** the *SiGo Console* tool window monitors serial ports, one
   tab each. It pauses while a board is flashed over USB and reconnects when the
   board comes back, even under a new port name.
+- **Debugging:** *SiGo Debug* configurations, and the Debug button of SiGo
+  Flash ones, debug the firmware through `sigoc dap`: program (or attach),
+  then break on Go line, function and assembly line breakpoints, and on runtime
+  panics and hard faults. Goroutines show as threads, and a step stays on its
+  goroutine. Frames, variables, watches, set value and GDB expressions work as
+  in any debugger.
 <!-- Plugin description end -->
 
 ## Requirements
@@ -37,6 +43,8 @@ microcontrollers, in GoLand and in IntelliJ IDEA Ultimate with the Go plugin.
 - `sigoc` with IDE interface 1 or later (`sigoc ide version`). The plugin finds
   it from *Settings | Languages & Frameworks | SiGo*, then `PATH`, then
   `$SIGOROOT/bin`.
+- For debugging: GDB 14 or later built with Python (`gdb-multiarch`, or the
+  toolchain's GDB for the target).
 
 ## How it works
 
@@ -56,6 +64,7 @@ their JSON:
 | `sigoc devices --json` | the device picker |
 | `sigoc monitor` | the serial console (bytes on stdin/stdout, status on stderr) |
 | `sigoc doctor --json` | a warning when the installation is broken |
+| `sigoc dap` | debugging: a Debug Adapter Protocol server on stdin/stdout |
 
 The Go plugin settings it writes are the project's GOROOT (`GoSdkService`,
 stored in `.idea/workspace.xml`) and each module's build target
@@ -75,7 +84,8 @@ Arch only, not against the custom tags.
 ```
 
 The `sigoc` integration tests run when `SIGOC` names a `sigoc` binary and
-`SIGO_EXAMPLE` a SiGo project directory with a `target.yaml`:
+`SIGO_EXAMPLE` a SiGo project directory with a `target.yaml` (the debugger test
+also needs it to target QEMU, `qemu-system-arm` and GDB):
 
 ```sh
 SIGOC=$SIGOROOT/bin/sigoc SIGO_EXAMPLE=$SIGOROOT/examples/qemu/mps2an500/goroutines ./gradlew test
@@ -84,4 +94,10 @@ SIGOC=$SIGOROOT/bin/sigoc SIGO_EXAMPLE=$SIGOROOT/examples/qemu/mps2an500/gorouti
 The plugin compiles against the oldest supported release (`sinceBuild = 251`).
 The Build tool window events it uses (`com.intellij.build.events.impl`) are
 deprecated in 2026.3, and their replacement (`BuildEvents`) doesn't exist in
-2025.1; switch when `sinceBuild` moves past it.
+2025.1; switch when `sinceBuild` moves past it. Likewise `XDebuggerManager.startSession` and
+`XDebugSession.getRunContentDescriptor`, which the debug runner uses.
+
+The debugger speaks DAP with its own small client (`debug/DapClient.kt`, on the
+platform's Gson) rather than bundling lsp4j.debug. Line breakpoints in `.go`
+files are the Go plugin's own type (`DlvLineBreakpoint`), so the breakpoints a
+user sets in GoLand work in SiGo sessions as they are.

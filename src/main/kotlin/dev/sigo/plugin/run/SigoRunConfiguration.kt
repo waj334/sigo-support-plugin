@@ -10,6 +10,7 @@ import com.intellij.execution.configurations.LocatableRunConfigurationOptions
 import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.execution.configurations.RunProfileState
 import com.intellij.execution.configurations.RuntimeConfigurationError
+import com.intellij.execution.executors.DefaultDebugExecutor
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.icons.AllIcons
@@ -18,6 +19,7 @@ import com.intellij.openapi.options.SettingsEditor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NotNullLazyValue
 import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.debug.SigoDebugState
 import dev.sigo.plugin.project.SigoProjectService
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -27,7 +29,8 @@ import javax.swing.Icon
 enum class SigoRunKind(val id: String, val command: String, val icon: Icon) {
     BUILD("build", "build", AllIcons.Actions.Compile),
     FLASH("flash", "flash", AllIcons.Actions.Execute),
-    TEST("test", "test", AllIcons.RunConfigurations.Junit);
+    TEST("test", "test", AllIcons.RunConfigurations.Junit),
+    DEBUG("debug", "dap", AllIcons.Actions.StartDebugger);
 
     val displayName: String get() = SigoBundle.message("run.kind.$id")
 
@@ -71,6 +74,14 @@ class SigoRunOptions : LocatableRunConfigurationOptions() {
     var short by property(false)
     var timeout by string("")
 
+    /** Debugging: attach to what runs instead of programming the target first. */
+    var attach by property(false)
+    /** Debugging: an existing GDB server (host:port) instead of starting one. */
+    var remote by string("")
+    var stopOnEntry by property(false)
+    /** Debugging: goroutines as threads (sigoc's RSP middleware). */
+    var goroutines by property(true)
+
     /** More sigoc flags, as on a command line. */
     var extraArgs by string("")
 }
@@ -100,12 +111,26 @@ class SigoRunConfiguration(project: Project, factory: ConfigurationFactory, name
         }
     }
 
-    override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState? {
-        if (executor.id != DefaultRunExecutor.EXECUTOR_ID) return null
-        return when (kind) {
+    override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState? = when (executor.id) {
+        // The debug runner starts the session; Flash configurations debug too.
+        DefaultDebugExecutor.EXECUTOR_ID -> if (kind == SigoRunKind.DEBUG || kind == SigoRunKind.FLASH) SigoDebugState(this) else null
+        DefaultRunExecutor.EXECUTOR_ID -> when (kind) {
             SigoRunKind.TEST -> SigoTestState(this, environment)
+            SigoRunKind.DEBUG -> null
             else -> SigoRunState(this, environment)
         }
+        else -> null
+    }
+
+    /** The `sigoc dap` launch or attach arguments ('sigoc gdb' args), resolving the active target and device now. */
+    @Throws(ExecutionException::class)
+    fun debugArgs(): List<String> {
+        val active = SigoProjectService.getInstance(project).activeTarget
+        if (options.useActiveTarget && active == null) {
+            throw ExecutionException(SigoBundle.message("run.error.no.active.target"))
+        }
+        val device = dev.sigo.plugin.device.SigoDeviceService.getInstance(project).selectedId
+        return SigoCommand.debugArgs(kind, options, active, device)
     }
 
     /** The sigoc arguments, resolving the active target and the toolbar's device now. */
@@ -153,9 +178,11 @@ class SigoRunConfigurationType : ConfigurationTypeBase(
     val build = SigoConfigurationFactory(this, SigoRunKind.BUILD)
     val flash = SigoConfigurationFactory(this, SigoRunKind.FLASH)
     val test = SigoConfigurationFactory(this, SigoRunKind.TEST)
+    val debug = SigoConfigurationFactory(this, SigoRunKind.DEBUG)
 
     init {
         addFactory(flash)
+        addFactory(debug)
         addFactory(build)
         addFactory(test)
     }
@@ -164,6 +191,7 @@ class SigoRunConfigurationType : ConfigurationTypeBase(
         SigoRunKind.BUILD -> build
         SigoRunKind.FLASH -> flash
         SigoRunKind.TEST -> test
+        SigoRunKind.DEBUG -> debug
     }
 
     companion object {
