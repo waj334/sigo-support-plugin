@@ -2,14 +2,19 @@ package dev.sigo.plugin.debug
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessHandler
+import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputTypes
+import com.intellij.execution.filters.TextConsoleBuilderFactory
+import com.intellij.execution.ui.ExecutionConsole
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.fileTypes.PlainTextFileType
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.ColoredTextContainer
@@ -63,6 +68,9 @@ class SigoDebugProcess(
     private val project: Project = session.project
     private val client = DapClient(handler.process.inputStream, handler.process.outputStream, ::onEvent, ::onAdapterClosed)
 
+    /** Called once GDB is attached (the "initialized" event): programming is done. */
+    @Volatile var onAttached: (() -> Unit)? = null
+
     /** Whether the adapter has asked for breakpoints (the "initialized" event). */
     @Volatile private var configured = false
     private val lineBreakpoints = ConcurrentHashMap<String, MutableList<XLineBreakpoint<*>>>()
@@ -71,11 +79,36 @@ class SigoDebugProcess(
     /** Breakpoints by the adapter's id, to report which one stopped the target. */
     private val byId = ConcurrentHashMap<Int, XBreakpoint<*>>()
 
+    /** Disposed when the session stops: listeners that resend breakpoints. */
+    private val disposable = Disposer.newDisposable("SiGo debug session")
+
     init {
+        // The debugger enables its Pause button only when the session says
+        // it can pause (the adapter's "pause" request); the default is off.
+        session.setPauseActionSupported(true)
+        project.messageBus.connect(disposable).subscribe(SigoHitConditions.TOPIC, SigoHitConditions.Listener { bp ->
+            when {
+                bp is XLineBreakpoint<*> -> pathOf(bp)?.let { path ->
+                    if (lineBreakpoints[path]?.let { list -> synchronized(list) { list.any { it === bp } } } == true) sendLineBreakpoints(path)
+                }
+                bp.type is SigoFunctionBreakpointType -> sendFunctionBreakpoints()
+            }
+        })
+        handler.addProcessListener(object : ProcessListener {
+            override fun processTerminated(event: ProcessEvent) = Disposer.dispose(disposable)
+        })
         handler.beforeStop = {
             runCatching { client.request("disconnect", mapOf("terminateDebuggee" to false)).get(5, TimeUnit.SECONDS) }
         }
     }
+
+    /**
+     * The debug console, attached to the adapter's process: build and flash
+     * output, the adapter's stderr, and the program's output. The debugger
+     * doesn't attach the console it asks for to the process itself.
+     */
+    override fun createConsole(): ExecutionConsole =
+        TextConsoleBuilderFactory.getInstance().createBuilder(session.project).console.also { it.attachToProcess(handler) }
 
     override fun getEditorsProvider() = EditorsProvider
 
@@ -108,7 +141,10 @@ class SigoDebugProcess(
 
     private fun onEvent(event: String, body: JsonObject) {
         when (event) {
-            "initialized" -> configure()
+            "initialized" -> {
+                onAttached?.invoke()
+                configure()
+            }
             "output" -> output(body)
             "stopped" -> stopped(body)
             "breakpoint" -> body.getAsJsonObject("breakpoint")?.let { bp ->
@@ -144,8 +180,7 @@ class SigoDebugProcess(
     private inner class LineHandler(type: Class<out XBreakpointType<*, *>>) :
         XBreakpointHandler<XLineBreakpoint<XBreakpointProperties<*>>>(type as Class<out XBreakpointType<XLineBreakpoint<XBreakpointProperties<*>>, *>>) {
         override fun registerBreakpoint(breakpoint: XLineBreakpoint<XBreakpointProperties<*>>) {
-            val path = breakpoint.presentableFilePath.takeIf { breakpoint.fileUrl.startsWith("file://") }
-                ?: breakpoint.fileUrl.removePrefix("file://")
+            val path = pathOf(breakpoint) ?: return
             lineBreakpoints.getOrPut(path) { mutableListOf() }.let { list ->
                 synchronized(list) { list.removeIf { it === breakpoint }; list += breakpoint }
             }
@@ -153,7 +188,7 @@ class SigoDebugProcess(
         }
 
         override fun unregisterBreakpoint(breakpoint: XLineBreakpoint<XBreakpointProperties<*>>, temporary: Boolean) {
-            val path = breakpoint.fileUrl.removePrefix("file://")
+            val path = pathOf(breakpoint) ?: return
             lineBreakpoints[path]?.let { list -> synchronized(list) { list.removeIf { it === breakpoint } } }
             sendLineBreakpoints(path)
         }
@@ -185,6 +220,10 @@ class SigoDebugProcess(
         }
     }
 
+    /** The local path of a line breakpoint's file. */
+    private fun pathOf(breakpoint: XLineBreakpoint<*>): String? =
+        breakpoint.fileUrl.takeIf { it.startsWith("file://") }?.removePrefix("file://")
+
     /** Sends every breakpoint, then lets the adapter start the target. */
     private fun configure() {
         configured = true
@@ -197,12 +236,14 @@ class SigoDebugProcess(
         val list = lineBreakpoints[path]?.let { synchronized(it) { it.toList() } }.orEmpty()
         // A breakpoint that doesn't suspend only logs (a DAP logpoint), if it logs at all.
         val sent = list.filter { it.suspendPolicy != SuspendPolicy.NONE || it.logExpressionObject != null }
+        val hitConditions = SigoHitConditions.getInstance(project)
         val args = mapOf(
             "source" to mapOf("path" to path),
             "breakpoints" to sent.map { bp ->
                 buildMap {
                     put("line", bp.line + 1)
                     bp.conditionExpression?.expression?.takeIf { it.isNotBlank() }?.let { put("condition", it) }
+                    hitConditions.get(bp)?.let { put("hitCondition", it) }
                     if (bp.suspendPolicy == SuspendPolicy.NONE) {
                         bp.logExpressionObject?.expression?.let { put("logMessage", "{$it}") }
                     }
@@ -220,6 +261,7 @@ class SigoDebugProcess(
             buildMap {
                 put("name", bp.properties.function)
                 bp.conditionExpression?.expression?.takeIf { it.isNotBlank() }?.let { put("condition", it) }
+                bp.properties.hitCondition.takeIf { it.isNotBlank() }?.let { put("hitCondition", it) }
             }
         })
         return client.request("setFunctionBreakpoints", args).thenAccept { body -> verifyAll(list, body) }

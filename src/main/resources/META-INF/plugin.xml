@@ -85,5 +85,9 @@
             <add-to-group group-id="MainToolbarRight" anchor="before" relative-to-action="NewUiRunWidget"/>
             <add-to-group group-id="ToolbarRunGroup" anchor="first"/>
         </action>
+        <action id="Sigo.HitCondition" class="dev.sigo.plugin.debug.SigoHitConditionAction">
+            <add-to-group group-id="EditorGutterPopupMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenuDebug" anchor="last"/>
+        </action>
     </actions>
 </idea-plugin>

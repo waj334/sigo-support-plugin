@@ -10,6 +10,11 @@ import com.intellij.xdebugger.breakpoints.XBreakpointProperties
 import com.intellij.xdebugger.breakpoints.XBreakpointType
 import com.intellij.xdebugger.breakpoints.XLineBreakpointType
 import com.intellij.xdebugger.breakpoints.XLineBreakpoint
+import com.intellij.xdebugger.breakpoints.ui.XBreakpointCustomPropertiesPanel
+import com.intellij.ui.components.JBTextField
+import com.intellij.ui.dsl.builder.COLUMNS_SHORT
+import com.intellij.ui.dsl.builder.columns
+import com.intellij.ui.dsl.builder.panel
 import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.project.SigoProjectService
 import javax.swing.JComponent
@@ -43,10 +48,42 @@ class SigoFunctionBreakpointProperties : XBreakpointProperties<SigoFunctionBreak
     @Attribute("function")
     var function: String = ""
 
+    /** A hit condition, as [SigoHitConditions] describes; empty for none. */
+    @Attribute("hitCondition")
+    var hitCondition: String = ""
+
     override fun getState(): SigoFunctionBreakpointProperties = this
 
     override fun loadState(state: SigoFunctionBreakpointProperties) {
         function = state.function
+        hitCondition = state.hitCondition
+    }
+}
+
+/** The function breakpoint's hit condition, in the breakpoint's properties. */
+class SigoFunctionBreakpointPanel(private val project: Project) : XBreakpointCustomPropertiesPanel<XBreakpoint<SigoFunctionBreakpointProperties>>() {
+    private val field = JBTextField().apply {
+        emptyText.text = SigoBundle.message("debug.hit.condition.empty")
+    }
+    private val panel = panel {
+        row(SigoBundle.message("debug.hit.condition.label")) {
+            cell(field).columns(COLUMNS_SHORT)
+                .comment(SigoBundle.message("debug.hit.condition.comment"))
+        }
+    }
+
+    override fun getComponent(): JComponent = panel
+
+    override fun loadFrom(breakpoint: XBreakpoint<SigoFunctionBreakpointProperties>) {
+        field.text = breakpoint.properties.hitCondition
+    }
+
+    override fun saveTo(breakpoint: XBreakpoint<SigoFunctionBreakpointProperties>) {
+        val text = field.text.trim()
+        if (SigoHitConditions.problem(text) != null || text == breakpoint.properties.hitCondition) return
+        breakpoint.properties.hitCondition = text
+        // The platform doesn't see properties change: tell running sessions.
+        project.messageBus.syncPublisher(SigoHitConditions.TOPIC).hitConditionChanged(breakpoint)
     }
 }
 
@@ -70,6 +107,9 @@ class SigoFunctionBreakpointType :
     }
 
     override fun createProperties(): SigoFunctionBreakpointProperties = SigoFunctionBreakpointProperties()
+
+    override fun createCustomPropertiesPanel(project: Project): XBreakpointCustomPropertiesPanel<XBreakpoint<SigoFunctionBreakpointProperties>> =
+        SigoFunctionBreakpointPanel(project)
 }
 
 /** Stops on what `sigoc dap` offers as an exception filter: [filter]. */

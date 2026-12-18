@@ -68,7 +68,7 @@ class SigoRunState(
 
         val printer = EventPrinter(project, console, kind)
         val consoles = SigoSerialConsoleService.getInstance(project)
-        val suspended = if (kind == SigoRunKind.FLASH && needsPort(options)) consoles.suspend() else emptyList()
+        val suspended = if (kind == SigoRunKind.FLASH && usesBoardPort(project, options.programmer)) consoles.suspend() else emptyList()
 
         val stdout = LineSplitter(printer::stdoutLine)
         val stderr = LineSplitter { console.print(it + "\n", ConsoleViewContentType.NORMAL_OUTPUT) }
@@ -95,18 +95,6 @@ class SigoRunState(
         return DefaultExecutionResult(console, handler)
     }
 
-    /**
-     * Whether a flash may need a serial port a console holds: unless it goes
-     * through a debug probe, a programmer may touch the board's port (1200
-     * baud resets, esptool, bossac) or the board re-enumerates.
-     */
-    private fun needsPort(options: SigoRunOptions): Boolean {
-        val programmer = options.programmer.orEmpty()
-        if (programmer.isNotEmpty()) return programmer !in SigoCommand.PROBE_PROGRAMMERS
-        val device = SigoDeviceService.getInstance(project).selected
-        return device?.kind != "probe"
-    }
-
     private fun openConsole(options: SigoRunOptions) {
         val consoles = SigoSerialConsoleService.getInstance(project)
         val port = options.consolePort.orEmpty().ifEmpty {
@@ -131,6 +119,19 @@ class SigoRunState(
     }
 
     companion object {
+        /**
+         * Whether flashing or debugging may need a serial port a console
+         * holds: unless it goes through a debug probe, a programmer or debug
+         * backend may touch the board's port (1200 baud resets, esptool,
+         * bossac, the USB debug stub) or the board re-enumerates.
+         */
+        fun usesBoardPort(project: Project, programmer: String?): Boolean {
+            val name = programmer.orEmpty()
+            if (name.isNotEmpty()) return name !in SigoCommand.PROBE_PROGRAMMERS && name != "cmsis-dap"
+            val device = SigoDeviceService.getInstance(project).selected
+            return device?.kind != "probe"
+        }
+
         /**
          * What a terminal would show for [line]: backspaces erase, and a
          * carriage return starts the line over. Flash tools draw progress

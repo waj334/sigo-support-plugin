@@ -1,6 +1,8 @@
 package dev.sigo.plugin.run
 
 import com.intellij.util.execution.ParametersListUtil
+import java.nio.file.Files
+import java.nio.file.Paths
 import dev.sigo.plugin.target.SigoTarget
 
 /** Builds the sigoc command line of a SiGo run configuration. */
@@ -38,7 +40,7 @@ object SigoCommand {
             if (!o.goroutines) add("--no-goroutines")
             o.extraArgs?.takeIf { it.isNotBlank() }?.let { addAll(ParametersListUtil.parse(it)) }
         }
-        o.packages?.takeIf { it.isNotBlank() }?.let { addAll(ParametersListUtil.parse(it)) }
+        addAll(packageArgs(o, target))
     }
 
     /**
@@ -91,6 +93,29 @@ object SigoCommand {
         }
 
         o.extraArgs?.takeIf { it.isNotBlank() }?.let { addAll(ParametersListUtil.parse(it)) }
-        o.packages?.takeIf { it.isNotBlank() }?.let { addAll(ParametersListUtil.parse(it)) }
+        if (kind == SigoRunKind.TEST) o.packages?.takeIf { it.isNotBlank() }?.let { addAll(ParametersListUtil.parse(it)) }
+        else addAll(packageArgs(o, target))
     }
+
+    /**
+     * The package arguments of a build, flash or debug: the configuration's,
+     * else the target.yaml's directory when it holds the program, so choosing
+     * a target in the status bar is enough. A target.yaml that names its
+     * `package:` or lists `cores:` (each with its own package), or sits apart
+     * from any Go files (configs/dev.yaml), is left to sigoc, which falls back
+     * to the working directory's package.
+     */
+    fun packageArgs(o: SigoRunOptions, target: SigoTarget?): List<String> {
+        o.packages?.takeIf { it.isNotBlank() }?.let { return ParametersListUtil.parse(it) }
+        val config = target?.configFile?.takeIf { target.isConfig }?.let { Paths.get(it) } ?: return emptyList()
+        val dir = config.toAbsolutePath().parent ?: return emptyList()
+        val text = runCatching { Files.readString(config) }.getOrNull() ?: return emptyList()
+        // A package key, top-level or a core's (a cores: list), is sigoc's to resolve.
+        if (PACKAGE_KEY.containsMatchIn(text) || CORES_KEY.containsMatchIn(text)) return emptyList()
+        val hasGo = runCatching { Files.list(dir).use { files -> files.anyMatch { it.fileName.toString().endsWith(".go") } } }.getOrDefault(false)
+        return if (hasGo) listOf(dir.toString()) else emptyList()
+    }
+
+    private val PACKAGE_KEY = Regex("""^package\s*:""", RegexOption.MULTILINE)
+    private val CORES_KEY = Regex("""^cores\s*:""", RegexOption.MULTILINE)
 }

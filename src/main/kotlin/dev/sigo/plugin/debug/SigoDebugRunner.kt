@@ -7,20 +7,26 @@ import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.configurations.RunProfileState
 import com.intellij.execution.configurations.RunnerSettings
 import com.intellij.execution.executors.DefaultDebugExecutor
+import com.intellij.execution.process.ProcessEvent
+import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.GenericProgramRunner
 import com.intellij.execution.runners.ProgramRunner
 import com.intellij.execution.ui.RunContentDescriptor
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugProcessStarter
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebuggerManager
 import dev.sigo.plugin.run.SigoRunConfiguration
+import dev.sigo.plugin.console.SigoSerialConsoleService
 import dev.sigo.plugin.run.SigoRunKind
+import dev.sigo.plugin.run.SigoRunState
 import dev.sigo.plugin.sigoc.Sigoc
 import dev.sigo.plugin.sigoc.SigocException
 import java.nio.file.Paths
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A SiGo configuration under the Debug executor; [SigoDebugRunner] starts the session. */
 class SigoDebugState(val configuration: SigoRunConfiguration) : RunProfileState {
@@ -58,10 +64,66 @@ class SigoDebugRunner : GenericProgramRunner<RunnerSettings>() {
             throw ExecutionException(e.message, e)
         }
         val handler = SigoDapProcessHandler(cmd)
-        val session = XDebuggerManager.getInstance(environment.project).startSession(environment, object : XDebugProcessStarter() {
-            override fun start(session: XDebugSession): XDebugProcess =
-                SigoDebugProcess(session, handler, if (attach) "attach" else "launch", launch)
+
+        // Serial consoles on the board's port pause while it's programmed and
+        // GDB connects (the board may reset or re-enumerate), and come back
+        // once GDB is attached.
+        val project = environment.project
+        val consoles = SigoSerialConsoleService.getInstance(project)
+        val pause = !attach && SigoRunState.usesBoardPort(project, options.programmer)
+        val suspended = if (pause) consoles.suspend() else emptyList()
+        val resumed = AtomicBoolean(!pause)
+        val resume = {
+            if (resumed.compareAndSet(false, true)) {
+                ApplicationManager.getApplication().invokeLater({ consoles.resume(suspended) }, project.disposed)
+            }
+        }
+        handler.addProcessListener(object : ProcessListener {
+            override fun processTerminated(event: ProcessEvent) = resume()
         })
-        return session.runContentDescriptor
+
+        val starter = object : XDebugProcessStarter() {
+            override fun start(session: XDebugSession): XDebugProcess =
+                SigoDebugProcess(session, handler, if (attach) "attach" else "launch", launch).also { it.onAttached = resume }
+        }
+        return try {
+            startSession(XDebuggerManager.getInstance(project), environment, starter)
+        } catch (e: Throwable) {
+            resume()
+            throw e
+        }
+    }
+
+    companion object {
+        /**
+         * Starts a debug session and returns its tab. From 2025.3 the session
+         * builder returns the tab; `XDebugSession.getRunContentDescriptor` is
+         * deprecated there and reported as an error in split debugger mode.
+         * 2025.1 has only `startSession`, so the builder is found reflectively.
+         */
+        @Suppress("DEPRECATION")
+        fun startSession(manager: XDebuggerManager, environment: ExecutionEnvironment, starter: XDebugProcessStarter): RunContentDescriptor {
+            val newBuilder = manager.javaClass.methods.firstOrNull {
+                it.name == "newSessionBuilder" && it.parameterCount == 1 && it.parameterTypes[0] == XDebugProcessStarter::class.java
+            }
+            if (newBuilder != null) {
+                // Call through the interfaces: the implementations needn't be public.
+                val builderType = newBuilder.returnType
+                val environmentMethod = builderType.getMethod("environment", ExecutionEnvironment::class.java)
+                val startMethod = builderType.getMethod("startSession")
+                val descriptorMethod = startMethod.returnType.getMethod("getRunContentDescriptor")
+                val builder = unwrap { newBuilder.invoke(manager, starter) }
+                unwrap { environmentMethod.invoke(builder, environment) }
+                val result = unwrap { startMethod.invoke(builder) }
+                return unwrap { descriptorMethod.invoke(result) } as RunContentDescriptor
+            }
+            return manager.startSession(environment, starter).runContentDescriptor
+        }
+
+        private fun unwrap(call: () -> Any?): Any = try {
+            call()!!
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw e.targetException
+        }
     }
 }

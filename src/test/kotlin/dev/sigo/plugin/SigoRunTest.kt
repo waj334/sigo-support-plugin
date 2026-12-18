@@ -81,6 +81,35 @@ class SigoRunTest : BasePlatformTestCase() {
         )
     }
 
+    fun testPackageFromTheTargetYaml() {
+        val dir = java.nio.file.Files.createTempDirectory("sigo-pkg")
+        val yaml = dir.resolve("target.yaml")
+        java.nio.file.Files.writeString(yaml, "cpu: stm32h750vb\n")
+        val target = SigoTarget(configFile = yaml.toString())
+        val o = options(SigoRunKind.DEBUG)
+
+        // No Go files beside it (configs/dev.yaml): left to sigoc.
+        assertEquals(emptyList<String>(), SigoCommand.packageArgs(o, target))
+
+        // Beside the program: its directory.
+        java.nio.file.Files.writeString(dir.resolve("main.go"), "package main\n")
+        assertEquals(listOf(dir.toString()), SigoCommand.packageArgs(o, target))
+        assertEquals(dir.toString(), SigoCommand.debugArgs(SigoRunKind.DEBUG, o, target, null).last())
+        assertEquals(dir.toString(), SigoCommand.args(SigoRunKind.FLASH, options(SigoRunKind.FLASH), target, null).last())
+
+        // A package key: sigoc resolves it.
+        java.nio.file.Files.writeString(yaml, "cpu: stm32h750vb\npackage: ./cmd/app\n")
+        assertEquals(emptyList<String>(), SigoCommand.packageArgs(o, target))
+
+        // A multi-core target: each core names its package.
+        java.nio.file.Files.writeString(yaml, "float: hardfp\ncores:\n  - name: cm7\n    package: .\n  - name: cm4\n    package: ./cm4\n")
+        assertEquals(emptyList<String>(), SigoCommand.packageArgs(o, target))
+
+        // The configuration's package wins.
+        o.packages = "./other"
+        assertEquals(listOf("./other"), SigoCommand.packageArgs(o, target))
+    }
+
     fun testBuildHasNoFlashFlags() {
         val o = options(SigoRunKind.BUILD) { programmer = "jlink"; verify = false }
         assertEquals(
