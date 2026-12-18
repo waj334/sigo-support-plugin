@@ -18,9 +18,18 @@
             "type": "boolean"
           },
           "coroStackSize": {
-            "description": "Default coroutine (iter.Pull) stack size in bytes.",
+            "description": "Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K.",
+            "examples": [
+              "512",
+              "1K",
+              "2K"
+            ],
             "minimum": 0,
-            "type": "integer"
+            "pattern": "^\\s*(0[xX][0-9a-fA-F]+|[0-9]+)\\s*([kKmMgG]([iI]?[bB])?|[bB])?\\s*$",
+            "type": [
+              "integer",
+              "string"
+            ]
           },
           "cpu": {
             "description": "Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040.",
@@ -339,9 +348,19 @@
             "type": "object"
           },
           "stackSize": {
-            "description": "Default goroutine stack size in bytes.",
+            "description": "Default goroutine stack size: bytes, or with a unit such as 16K.",
+            "examples": [
+              "4K",
+              "8K",
+              "16K",
+              "32K"
+            ],
             "minimum": 0,
-            "type": "integer"
+            "pattern": "^\\s*(0[xX][0-9a-fA-F]+|[0-9]+)\\s*([kKmMgG]([iI]?[bB])?|[bB])?\\s*$",
+            "type": [
+              "integer",
+              "string"
+            ]
           },
           "tags": {
             "description": "Extra build tags.",
@@ -364,9 +383,18 @@
       "type": "array"
     },
     "coroStackSize": {
-      "description": "Default coroutine (iter.Pull) stack size in bytes.",
+      "description": "Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K.",
+      "examples": [
+        "512",
+        "1K",
+        "2K"
+      ],
       "minimum": 0,
-      "type": "integer"
+      "pattern": "^\\s*(0[xX][0-9a-fA-F]+|[0-9]+)\\s*([kKmMgG]([iI]?[bB])?|[bB])?\\s*$",
+      "type": [
+        "integer",
+        "string"
+      ]
     },
     "cpu": {
       "description": "Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040.",
@@ -685,9 +713,19 @@
       "type": "object"
     },
     "stackSize": {
-      "description": "Default goroutine stack size in bytes.",
+      "description": "Default goroutine stack size: bytes, or with a unit such as 16K.",
+      "examples": [
+        "4K",
+        "8K",
+        "16K",
+        "32K"
+      ],
       "minimum": 0,
-      "type": "integer"
+      "pattern": "^\\s*(0[xX][0-9a-fA-F]+|[0-9]+)\\s*([kKmMgG]([iI]?[bB])?|[bB])?\\s*$",
+      "type": [
+        "integer",
+        "string"
+      ]
     },
     "tags": {
       "description": "Extra build tags.",
