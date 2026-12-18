@@ -34,6 +34,9 @@ import dev.sigo.plugin.debug.SigoFunctionBreakpointType
 import dev.sigo.plugin.debug.SigoDebugProcess
 import dev.sigo.plugin.debug.SigoHitConditions
 import dev.sigo.plugin.debug.memory.SigoMemoryPanel
+import dev.sigo.plugin.debug.runtime.GoroutineReport
+import dev.sigo.plugin.debug.runtime.HeapStats
+import dev.sigo.plugin.debug.sizes.SizesReport
 import dev.sigo.plugin.debug.memory.hexAddress
 import dev.sigo.plugin.debug.memory.parseAddress
 import java.util.concurrent.TimeUnit
@@ -201,6 +204,40 @@ class SigoDebugSessionTest : BasePlatformTestCase() {
         frame = session.currentStackFrame!!
         assertEquals("6", evaluate(frame, "count"))
         println("workersDone(count = 6) at ${frame.sourcePosition}")
+
+        // The Goroutines tab's requests: the stop's goroutines, with the
+        // stacks' high-water marks, and the heap.
+        val report = GoroutineReport.parse(process.request("sigo/goroutines").get(30, TimeUnit.SECONDS))
+        assertTrue(report.toString(), report.peaks && report.goroutines.size >= 2)
+        val current = report.goroutines.single { it.current }
+        assertTrue(current.toString(), current.core == 0 && current.stackUsed != null && current.stackPeak != null)
+        assertTrue(current.toString(), current.stackPeak!! >= current.stackUsed!! && current.stackPeak!! <= current.stackSize)
+        val parked = report.goroutines.first { !it.current && it.core == null }
+        assertTrue(parked.toString(), parked.location.isNotEmpty() && parked.stackPeak != null)
+        val heap = HeapStats.parse(process.request("sigo/heap").get(30, TimeUnit.SECONDS))
+        assertTrue(heap.toString(), heap.used > 0 && heap.total >= heap.used)
+        process.request("sigo/resetStackPeaks").get(30, TimeUnit.SECONDS)
+        // Double-clicking a goroutine selects it in the frames.
+        // Its thread is the one GDB names after it.
+        val parkedThread = parked.threadId!!
+        val parkedStack = executionStacks(session.suspendContext!!).filterIsInstance<SigoDebugProcess.Stack>().single { it.threadId == parkedThread }
+        assertTrue(parkedStack.displayName, parkedStack.displayName.startsWith(parked.function))
+        process.selectThread(parkedThread)
+        waitFor("goroutine ${parked.id} (thread $parkedThread) selected", 30) {
+            com.intellij.util.ui.UIUtil.dispatchAllInvocationEvents()
+            ((session as com.intellij.xdebugger.impl.XDebugSessionImpl).currentExecutionStack as? SigoDebugProcess.Stack)?.threadId == parkedThread
+        }
+
+        // The Sizes tab's request: the image's regions, sections and sized
+        // symbols, with main.main declared in the example's main.go.
+        val sizes = SizesReport.parse(process.request("sigo/sizes").get(60, TimeUnit.SECONDS))
+        val image = sizes.images.single()
+        assertTrue(image.toString().take(500), image.primary && image.error.isEmpty() && sizes.combinedRegions == null)
+        assertTrue(image.regions.toString(), image.regions.any { it.used > 0 && it.size > 0 })
+        assertTrue(image.sections.toString(), image.sections.any { it.name == ".text" && it.exec })
+        val mainMain = image.symbols.single { it.name == "main.main" }
+        assertTrue(mainMain.toString(), mainMain.isFunction && mainMain.section == ".text" && mainMain.path.endsWith("/main.go") && mainMain.line > 0)
+        assertEquals(image.symbols.sortedByDescending { it.size }.map { it.size }, image.symbols.map { it.size })
 
         // The panic.
         session.resume()

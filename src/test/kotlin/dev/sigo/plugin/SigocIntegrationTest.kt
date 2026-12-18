@@ -4,6 +4,9 @@ import com.goide.sdk.GoSdkService
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.sigo.plugin.project.GoIntegration
+import dev.sigo.plugin.project.SigoProjectService
+import dev.sigo.plugin.project.SigoTerminalGoRoot
+import com.goide.execution.extension.GoExecutorExtension
 import dev.sigo.plugin.settings.SigoSettings
 import dev.sigo.plugin.sigoc.Sigoc
 import java.nio.file.Files
@@ -52,5 +55,25 @@ class SigocIntegrationTest : BasePlatformTestCase() {
         assertEquals(Paths.get(sdk).toRealPath(), Paths.get(GoIntegration.sdkHome(project)!!).toRealPath())
         val version = GoSdkService.getInstance(project).getSdk(module).version
         assertTrue("SDK version: $version", !version.isNullOrEmpty())
+
+        // Terminals get the user's GOROOT, not SiGo's root; everything else
+        // the Go plugin runs keeps the SDK's.
+        val userRoot = FileUtil.createTempDirectory("user-goroot", null).path
+        val state = project.getService(SigoProjectService::class.java).state
+        state.userGoRoot = userRoot
+        try {
+            val terminal = GoExecutorExtension.getGoSpecificEnvironment(project, module, mutableMapOf("TERMINAL_EMULATOR" to "JetBrains-JediTerm"))
+            assertEquals(userRoot, terminal["GOROOT"])
+            val other = GoExecutorExtension.getGoSpecificEnvironment(project, module, mutableMapOf())
+            assertEquals(Paths.get(sdk).toRealPath(), Paths.get(other["GOROOT"]!!).toRealPath())
+
+            // Without a saved one: the IDE's GOROOT, unless it is a SiGo root, else none.
+            state.userGoRoot = null
+            assertEquals(userRoot, SigoTerminalGoRoot.userGoRoot(project, mapOf("GOROOT" to userRoot)))
+            assertEquals("", SigoTerminalGoRoot.userGoRoot(project, mapOf("GOROOT" to sdk)))
+            assertEquals("", SigoTerminalGoRoot.userGoRoot(project, emptyMap()))
+        } finally {
+            state.userGoRoot = null
+        }
     }
 }

@@ -48,6 +48,8 @@ class SigoProjectService(private val project: Project) :
         var sigoc by string(null)
         /** The tags SiGo last wrote, space-separated. */
         var appliedTags by string(null)
+        /** The project's Go SDK before SiGo set it: what terminals get as GOROOT (SigoTerminalGoRoot). */
+        var userGoRoot by string(null)
     }
 
     fun interface Listener {
@@ -151,9 +153,10 @@ class SigoProjectService(private val project: Project) :
     private var doctorChecked = false
 
     private fun apply(target: SigoTarget?, info: IdeInfo, quiet: Boolean) {
+        val s = state
+        GoIntegration.sdkHome(project)?.takeUnless { SigoTerminalGoRoot.isSigoRoot(it) }?.let { s.userGoRoot = it }
         GoIntegration.setSdkHome(project, info.sdkRoot)
         lastInfo = info
-        val s = state
         s.configured = true
         s.sdkRoot = info.sdkRoot
         s.sigoc = info.sigoc

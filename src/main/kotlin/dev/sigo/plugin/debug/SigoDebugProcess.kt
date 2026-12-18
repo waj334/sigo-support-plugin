@@ -2,6 +2,7 @@ package dev.sigo.plugin.debug
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessListener
@@ -52,6 +53,8 @@ import dev.sigo.plugin.debug.memory.SigoDisassemblyPanel
 import dev.sigo.plugin.debug.memory.SigoMemoryPanel
 import dev.sigo.plugin.debug.memory.parseAddress
 import dev.sigo.plugin.debug.peripherals.SigoPeripheralsPanel
+import dev.sigo.plugin.debug.runtime.SigoGoroutinesPanel
+import dev.sigo.plugin.debug.sizes.SigoSizesPanel
 import dev.sigo.plugin.sigoc.bool
 import dev.sigo.plugin.sigoc.int
 import dev.sigo.plugin.sigoc.str
@@ -120,7 +123,7 @@ class SigoDebugProcess(
 
     override fun getEditorsProvider() = EditorsProvider
 
-    /** Adds the Peripherals, Memory and Disassembly tabs to the session's debugger UI. */
+    /** Adds the Peripherals, Memory, Disassembly, Goroutines and Sizes tabs to the session's debugger UI. */
     override fun createTabLayouter(): XDebugTabLayouter = object : XDebugTabLayouter() {
         override fun registerAdditionalContent(ui: RunnerLayoutUi) {
             fun add(id: String, panel: javax.swing.JComponent, title: String, icon: javax.swing.Icon) {
@@ -133,11 +136,26 @@ class SigoDebugProcess(
             add("SigoMemory", SigoMemoryPanel(debugContext, disposable), SigoBundle.message("debug.memory.title"), AllIcons.Debugger.Db_array)
             add("SigoDisassembly", SigoDisassemblyPanel(debugContext, disposable),
                 SigoBundle.message("debug.disassembly.title"), AllIcons.Debugger.Frame)
+            add("SigoGoroutines", SigoGoroutinesPanel(this@SigoDebugProcess, disposable),
+                SigoBundle.message("debug.goroutines.title"), AllIcons.Debugger.Threads)
+            add("SigoSizes", SigoSizesPanel(this@SigoDebugProcess), SigoBundle.message("debug.sizes.title"), AllIcons.Actions.ListFiles)
         }
     }
 
     /** What the session's views use to talk to the adapter. */
     val debugContext: SigoDebugContext by lazy { SigoDebugContext(this) }
+
+    /** Selects a thread (goroutine) of the stop in the debugger's frames, at its top frame. */
+    fun selectThread(threadId: Int) {
+        val stack = (session.suspendContext as? SuspendContext)?.executionStacks
+            ?.filterIsInstance<Stack>()?.firstOrNull { it.threadId == threadId } ?: return
+        stackTrace(threadId, 0, 1).thenAccept { frames ->
+            val top = frames.firstOrNull() ?: return@thenAccept
+            ApplicationManager.getApplication().invokeLater {
+                if (session.isSuspended) session.setCurrentStackFrame(stack, StackFrame(top), true)
+            }
+        }
+    }
 
     /** Sends a request to the adapter. */
     fun request(command: String, arguments: Any? = null): CompletableFuture<JsonObject> = client.request(command, arguments)
