@@ -8,6 +8,8 @@ import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputTypes
 import com.intellij.execution.filters.TextConsoleBuilderFactory
 import com.intellij.execution.ui.ExecutionConsole
+import com.intellij.execution.ui.RunnerLayoutUi
+import com.intellij.execution.ui.layout.PlaceInGrid
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
@@ -43,7 +45,13 @@ import com.intellij.xdebugger.frame.XValueModifier
 import com.intellij.xdebugger.frame.XValueNode
 import com.intellij.xdebugger.frame.XValuePlace
 import com.intellij.xdebugger.frame.presentation.XRegularValuePresentation
+import com.intellij.xdebugger.ui.XDebugTabLayouter
 import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.debug.memory.SigoDebugContext
+import dev.sigo.plugin.debug.memory.SigoDisassemblyPanel
+import dev.sigo.plugin.debug.memory.SigoMemoryPanel
+import dev.sigo.plugin.debug.memory.parseAddress
+import dev.sigo.plugin.debug.peripherals.SigoPeripheralsPanel
 import dev.sigo.plugin.sigoc.bool
 import dev.sigo.plugin.sigoc.int
 import dev.sigo.plugin.sigoc.str
@@ -111,6 +119,28 @@ class SigoDebugProcess(
         TextConsoleBuilderFactory.getInstance().createBuilder(session.project).console.also { it.attachToProcess(handler) }
 
     override fun getEditorsProvider() = EditorsProvider
+
+    /** Adds the Peripherals, Memory and Disassembly tabs to the session's debugger UI. */
+    override fun createTabLayouter(): XDebugTabLayouter = object : XDebugTabLayouter() {
+        override fun registerAdditionalContent(ui: RunnerLayoutUi) {
+            fun add(id: String, panel: javax.swing.JComponent, title: String, icon: javax.swing.Icon) {
+                val content = ui.createContent(id, panel, title, icon, null)
+                content.isCloseable = false
+                ui.addContent(content, 0, PlaceInGrid.center, false)
+            }
+            add("SigoPeripherals", SigoPeripheralsPanel(session, client::request, disposable),
+                SigoBundle.message("debug.peripherals.title"), AllIcons.Nodes.DataTables)
+            add("SigoMemory", SigoMemoryPanel(debugContext, disposable), SigoBundle.message("debug.memory.title"), AllIcons.Debugger.Db_array)
+            add("SigoDisassembly", SigoDisassemblyPanel(debugContext, disposable),
+                SigoBundle.message("debug.disassembly.title"), AllIcons.Debugger.Frame)
+        }
+    }
+
+    /** What the session's views use to talk to the adapter. */
+    val debugContext: SigoDebugContext by lazy { SigoDebugContext(this) }
+
+    /** Sends a request to the adapter. */
+    fun request(command: String, arguments: Any? = null): CompletableFuture<JsonObject> = client.request(command, arguments)
 
     override fun doGetProcessHandler(): ProcessHandler = handler
 
@@ -365,8 +395,12 @@ class SigoDebugProcess(
     private fun threadOf(context: XSuspendContext?): Int =
         ((context ?: session.suspendContext)?.activeExecutionStack as? Stack)?.threadId ?: 1
 
-    private fun command(command: String, context: XSuspendContext?) {
-        client.request(command, mapOf("threadId" to threadOf(context))).exceptionally { error ->
+    private fun command(command: String, context: XSuspendContext?, instruction: Boolean = false) {
+        val args = buildMap {
+            put("threadId", threadOf(context))
+            if (instruction) put("granularity", "instruction")
+        }
+        client.request(command, args).exceptionally { error ->
             val message = messageOf(error)
             if (message.contains("hardware breakpoint", ignoreCase = true)) {
                 session.reportError(SigoBundle.message("debug.error.hw.breakpoints", message))
@@ -377,11 +411,57 @@ class SigoDebugProcess(
         }
     }
 
-    override fun resume(context: XSuspendContext?) = command("continue", context)
+    override fun resume(context: XSuspendContext?) {
+        if (resetOnResume) {
+            resetOnResume = false
+            reset(false)
+            return
+        }
+        command("continue", context)
+    }
 
-    override fun startStepOver(context: XSuspendContext?) = command("next", context)
+    /** Set while the session resumes for a reset: the adapter resets and runs the target. */
+    @Volatile private var resetOnResume = false
 
-    override fun startStepInto(context: XSuspendContext?) = command("stepIn", context)
+    /**
+     * Resets the target without building or programming it. With [halt] it
+     * stops at its reset vector; otherwise it runs from reset, and a
+     * suspended session resumes.
+     */
+    fun resetTarget(halt: Boolean) {
+        if (!halt && session.isSuspended) {
+            // Resuming through the session keeps the debugger's state right;
+            // resume() then asks for the reset instead of a continue.
+            resetOnResume = true
+            session.resume()
+            return
+        }
+        reset(halt)
+    }
+
+    private fun reset(halt: Boolean) {
+        client.request("sigo/reset", mapOf("halt" to halt)).exceptionally { error ->
+            session.reportError(SigoBundle.message("debug.reset.failed", messageOf(error)))
+            null
+        }
+    }
+
+    override fun startStepOver(context: XSuspendContext?) = command("next", context, instructionStep.getAndSet(false))
+
+    override fun startStepInto(context: XSuspendContext?) = command("stepIn", context, instructionStep.getAndSet(false))
+
+    /** Set while the session steps one instruction (see [stepInstruction]). */
+    private val instructionStep = java.util.concurrent.atomic.AtomicBoolean()
+
+    /**
+     * Steps one machine instruction, over calls or [into] them. The step
+     * goes through the session, so the debugger's state follows it.
+     */
+    fun stepInstruction(into: Boolean) {
+        if (!session.isSuspended) return
+        instructionStep.set(true)
+        if (into) session.stepInto() else session.stepOver(false)
+    }
 
     override fun startStepOut(context: XSuspendContext?) = command("stepOut", context)
 
@@ -410,6 +490,8 @@ class SigoDebugProcess(
         val name: String get() = json.str("name")
         val line: Int get() = json.int("line")
         val path: String get() = json.getAsJsonObject("source")?.str("path").orEmpty()
+        /** The frame's program counter, if the adapter reported it. */
+        val pc: Long? get() = json.str("instructionPointerReference").takeIf { it.isNotEmpty() }?.let(::parseAddress)
     }
 
     inner class SuspendContext(private val stacks: List<Stack>, private val activeId: Int) : XSuspendContext() {

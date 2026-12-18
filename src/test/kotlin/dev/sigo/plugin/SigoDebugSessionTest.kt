@@ -31,7 +31,12 @@ import com.intellij.xdebugger.impl.ui.tree.nodes.XValuePresentationUtil
 import dev.sigo.plugin.debug.GoBreakpoints
 import dev.sigo.plugin.debug.SigoFunctionBreakpointProperties
 import dev.sigo.plugin.debug.SigoFunctionBreakpointType
+import dev.sigo.plugin.debug.SigoDebugProcess
 import dev.sigo.plugin.debug.SigoHitConditions
+import dev.sigo.plugin.debug.memory.SigoMemoryPanel
+import dev.sigo.plugin.debug.memory.hexAddress
+import dev.sigo.plugin.debug.memory.parseAddress
+import java.util.concurrent.TimeUnit
 import dev.sigo.plugin.debug.SigoPanicBreakpointType
 import dev.sigo.plugin.run.SigoRunConfiguration
 import dev.sigo.plugin.run.SigoRunConfigurationType
@@ -163,6 +168,33 @@ class SigoDebugSessionTest : BasePlatformTestCase() {
         assertEquals(20, frame.sourcePosition!!.line)
         assertEquals("3", evaluate(frame, "n"))
 
+        // The disassembly and memory views' requests: the function at the
+        // pc, addresses from numbers, symbols and expressions.
+        val process = session.debugProcess as SigoDebugProcess
+        val context = process.debugContext
+        val pc = context.currentFrame!!.pc!!
+        val listing = context.request("sigo/disassemble", mapOf("address" to hexAddress(pc))).get(30, TimeUnit.SECONDS)
+        val start = listing.get("start").asLong
+        assertTrue(listing.toString(), pc >= start && pc < listing.get("end").asLong)
+        val instructions = listing.getAsJsonArray("instructions").map { it.asJsonObject }
+        assertTrue(instructions.any { parseAddress(it.get("address").asString) == pc })
+        assertTrue(instructions.any { it.get("path")?.asString?.endsWith("main.go") == true && it.get("line")?.asInt == 20 })
+        val name = listing.get("name").asString
+        assertEquals(pc, context.resolve(hexAddress(pc)).get(30, TimeUnit.SECONDS))
+        assertEquals(start, context.resolve(name).get(30, TimeUnit.SECONDS))
+        assertEquals(name + "+0x" + java.lang.Long.toHexString(pc - start), context.symbols().get(30, TimeUnit.SECONDS).describe(pc))
+        val nAddress = context.resolve("&n").get(30, TimeUnit.SECONDS)
+        // n is 3: its memory holds 3, as a 32-bit little-endian int.
+        val read = context.request("readMemory", mapOf("memoryReference" to hexAddress(nAddress), "count" to 4)).get(30, TimeUnit.SECONDS)
+        val bytes = java.util.Base64.getDecoder().decode(read.get("data").asString)
+        assertEquals("n at ${hexAddress(nAddress)}", 3L, SigoMemoryPanel.word(bytes, 0, 4))
+
+        // One instruction: the pc moves, in the same function.
+        process.stepInstruction(into = false)
+        session = awaitPause("an instruction step")
+        val stepped = context.currentFrame!!.pc!!
+        assertTrue("pc ${hexAddress(pc)} -> ${hexAddress(stepped)}", stepped != pc && stepped - pc <= 4)
+
         // The function breakpoint.
         session.resume()
         session = awaitPause("workersDone")
@@ -176,6 +208,18 @@ class SigoDebugSessionTest : BasePlatformTestCase() {
         assertTrue(session.currentStackFrame.toString(), session.isSuspended)
 
         println("stopped at the panic in ${session.currentStackFrame}")
+
+        // Reset and halt: the CPU at its reset handler, with no goroutines.
+        process.resetTarget(halt = true)
+        session = awaitPause("the reset")
+        waitFor("the reset handler's frame", 30) { context.currentFrame?.name?.contains("Reset") == true }
+        assertEquals(1, executionStacks(session.suspendContext!!).size)
+
+        // Reset and run: the program starts over, to worker 2's breakpoint.
+        process.resetTarget(halt = false)
+        session = awaitPause("worker's breakpoint after the reset")
+        waitFor("worker's breakpoint after the reset", 60) { session.currentStackFrame?.sourcePosition?.line == 13 }
+        assertEquals("2", evaluate(session.currentStackFrame!!, "id"))
         session.stop()
         waitFor("the session to end", 30) { session.isStopped }
         Disposer.dispose(session.runContentDescriptor)

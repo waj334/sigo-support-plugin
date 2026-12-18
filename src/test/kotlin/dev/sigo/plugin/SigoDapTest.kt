@@ -3,6 +3,7 @@ package dev.sigo.plugin
 import com.google.gson.JsonObject
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.sigo.plugin.debug.DapClient
+import dev.sigo.plugin.debug.peripherals.PeripheralMap
 import dev.sigo.plugin.settings.SigoSettings
 import dev.sigo.plugin.sigoc.Sigoc
 import dev.sigo.plugin.sigoc.int
@@ -69,6 +70,18 @@ class SigoDapTest : BasePlatformTestCase() {
             assertEquals("main.main", frames[0].asJsonObject.str("name"))
             val threads = client.request("threads").get(30, TimeUnit.SECONDS).getAsJsonArray("threads")
             assertTrue(threads.toString(), threads.any { it.asJsonObject.str("name").startsWith("main.main [") })
+
+            // The peripheral register map, and a core register read through it.
+            val map = PeripheralMap.parse(client.request("sigo/peripherals").get(120, TimeUnit.SECONDS))
+            val scb = map.peripherals.first { it.name == "SCB" }
+            assertTrue(scb.core)
+            val cpuid = scb.registers.first { it.name == "CPUID" }
+            val values = client.request("sigo/readRegisters", mapOf("registers" to listOf(mapOf("address" to cpuid.address, "size" to cpuid.size))))
+                .get(30, TimeUnit.SECONDS).getAsJsonArray("values")
+            val value = values[0].asJsonObject
+            assertTrue(value.toString(), value.has("value"))
+            // ARM's implementer code.
+            assertEquals(value.toString(), 0x41L, value.get("value").asLong ushr 24)
 
             client.request("disconnect", mapOf("terminateDebuggee" to true)).get(30, TimeUnit.SECONDS)
         } finally {
