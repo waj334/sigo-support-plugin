@@ -135,6 +135,12 @@ object Sigoc {
         return gson.fromJson(text, Array<TargetSummary>::class.java)?.toList().orEmpty()
     }
 
+    /** The board support packages; sigoc before `sigoc boards` fails with SigocException. */
+    fun boards(workDir: Path?): List<BoardSummary> {
+        val text = runText(workDir, "boards", "--json", timeoutMs = 60_000)
+        return gson.fromJson(text, Array<BoardSummary>::class.java)?.toList().orEmpty()
+    }
+
     /** The target.yaml JSON Schema, as text. */
     fun targetSchema(workDir: Path?): String = runText(workDir, "schema", "target")
 

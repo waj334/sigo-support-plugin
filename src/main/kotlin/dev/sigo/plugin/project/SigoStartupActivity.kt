@@ -6,6 +6,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.SigoNotifications
+import dev.sigo.plugin.project.wizard.SigoProjectCreator
 import dev.sigo.plugin.settings.SigoSettings
 
 /**
@@ -14,6 +15,11 @@ import dev.sigo.plugin.settings.SigoSettings
  */
 class SigoStartupActivity : ProjectActivity {
     override suspend fun execute(project: Project) {
+        // The New Project wizard configures the projects it creates.
+        if (SigoProjectCreator.isNew(project)) {
+            SigoProjectCreator.setUpIfNew(project)
+            return
+        }
         if (!SigoProjectDetector.isSigoProject(project)) return
         val service = SigoProjectService.getInstance(project)
         when {

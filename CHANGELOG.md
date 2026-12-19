@@ -8,6 +8,10 @@
 
 - SDK setup: stage the SiGo SDK with `sigoc root` and set it as the project's GOROOT; restage it when stale.
 - Detection of SiGo projects, with a "Configure SiGo" notification.
+- A SiGo New Project template: pick a target CPU (from `sigoc targets`), a programmer and a module path, and get a `target.yaml`, a `main.go` that imports the CPU's platform package, and a `go.mod` requiring `pkg.si-go.dev/chip`; the project opens configured.
+- Board templates in the New Project wizard: pick a board (from `sigoc boards`) and its CPU and programmer are chosen, `main.go` blinks its LED through the board package, and `go.mod` requires `pkg.si-go.dev/board`. New projects get a debug configuration for the status bar's target.
+- The New Project wizard sets up multi-core chips as SMP, single-core or AMP (the STM32H747's Cortex-M7 and -M4; the RP2350's two cores, each Arm or RISC-V), and starts the board's USB serial port for println and the GDB stub (on by default). Go support is enabled in new projects and in modules added to a SiGo project.
+- The Goroutines tab shows heap use as a bar.
 - SiGo target switcher in the status bar; the active target sets the Go plugin's build tags, OS and Arch.
 - Completion, quick documentation and inspections for `//sigo:` directives.
 - No "missing function body" error on `//sigo:extern` / `//sigo:linkage` functions.

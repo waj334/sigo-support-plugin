@@ -13,6 +13,7 @@
       <li>Builds the active target and shows <code>sigoc</code> diagnostics in the Build tool window and the editor.</li>
       <li>SiGo Build, Flash and Test run configurations, with a device picker on the toolbar; tests run in QEMU or on the board.</li>
       <li>A serial console that reconnects after flashing.</li>
+      <li>A New Project template: pick a target CPU and get a target.yaml, a main package and a go.mod requiring the chip module.</li>
     </ul>
     Requires <code>sigoc</code> and the Go plugin (GoLand, or IntelliJ IDEA Ultimate).
     ]]></description>
@@ -59,6 +60,9 @@
         <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoPanicBreakpointType"/>
         <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoHardFaultBreakpointType"/>
 
+        <directoryProjectGenerator implementation="dev.sigo.plugin.project.wizard.SigoProjectGenerator"/>
+        <moduleBuilder builderClass="dev.sigo.plugin.project.wizard.SigoModuleBuilder"/>
+
         <toolWindow id="SiGo Console" anchor="bottom" icon="AllIcons.Nodes.Console" canCloseContents="true"
                     factoryClass="dev.sigo.plugin.console.SigoConsoleToolWindowFactory"/>
 
@@ -72,6 +76,8 @@
     <projectListeners>
         <listener class="dev.sigo.plugin.build.SigoSaveListener"
                   topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
+        <listener class="dev.sigo.plugin.project.SigoModuleListener"
+                  topic="com.intellij.openapi.project.ModuleListener"/>
     </projectListeners>
 
     <actions>

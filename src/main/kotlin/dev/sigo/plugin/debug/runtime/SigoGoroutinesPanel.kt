@@ -24,10 +24,13 @@ import dev.sigo.plugin.debug.SigoDebugProcess
 import dev.sigo.plugin.debug.memory.hexAddress
 import java.awt.BorderLayout
 import java.awt.Component
+import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.Graphics
 import java.awt.event.HierarchyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JTable
 import javax.swing.SwingConstants
@@ -58,6 +61,8 @@ class SigoGoroutinesPanel(private val process: SigoDebugProcess, parent: Disposa
     )
     private val table = TableView(model)
     private val heapLabel = JBLabel()
+    private val heapBar = HeapBar()
+    private val heapFree = JBLabel()
     private val status = JBLabel()
 
     /** Set when the target has stopped since the last read. */
@@ -104,8 +109,17 @@ class SigoGoroutinesPanel(private val process: SigoDebugProcess, parent: Disposa
         toolbar.targetComponent = this
         val top = JPanel(BorderLayout())
         top.add(toolbar.component, BorderLayout.WEST)
-        heapLabel.border = JBUI.Borders.emptyLeft(8)
-        top.add(heapLabel, BorderLayout.CENTER)
+        // Heap: [bar: used of total (%)] free in blocks; without a heap size,
+        // the label alone says what's known.
+        val heap = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0))
+        heap.border = JBUI.Borders.emptyLeft(2)
+        heap.add(heapLabel)
+        heap.add(heapBar)
+        heap.add(heapFree)
+        heapBar.isVisible = false
+        val centered = JPanel(java.awt.GridBagLayout())
+        centered.add(heap, java.awt.GridBagConstraints().apply { weightx = 1.0; anchor = java.awt.GridBagConstraints.WEST })
+        top.add(centered, BorderLayout.CENTER)
         add(top, BorderLayout.NORTH)
         add(ScrollPaneFactory.createScrollPane(table), BorderLayout.CENTER)
         status.border = JBUI.Borders.empty(2, 8)
@@ -150,7 +164,7 @@ class SigoGoroutinesPanel(private val process: SigoDebugProcess, parent: Disposa
             }
         }
         heap.whenComplete { body, error ->
-            onEdt { heapLabel.text = if (error != null) "" else heapText(HeapStats.parse(body)) }
+            onEdt { showHeap(if (error != null) null else HeapStats.parse(body)) }
         }
     }
 
@@ -172,14 +186,53 @@ class SigoGoroutinesPanel(private val process: SigoDebugProcess, parent: Disposa
         status.text = ""
     }
 
-    private fun heapText(heap: HeapStats): String = when {
-        heap.message.isNotEmpty() -> heap.message
-        heap.total > 0 -> SigoBundle.message(
-            "debug.heap.summary", formatBytes(heap.used), formatBytes(heap.total),
-            String.format(java.util.Locale.ROOT, "%.1f", 100.0 * heap.used / heap.total),
-            formatBytes(heap.free), heap.freeBlocks,
+    private fun showHeap(heap: HeapStats?) {
+        val bounded = heap != null && heap.message.isEmpty() && heap.total > 0
+        heapBar.isVisible = bounded
+        heapFree.isVisible = bounded
+        heapLabel.text = when {
+            heap == null -> ""
+            heap.message.isNotEmpty() -> heap.message
+            bounded -> SigoBundle.message("debug.heap.label")
+            else -> SigoBundle.message("debug.heap.summary.unbounded", formatBytes(heap.used), formatBytes(heap.free), heap.freeBlocks)
+        }
+        if (heap == null || !bounded) return
+        val fraction = heap.used.toDouble() / heap.total
+        heapBar.fraction = fraction
+        heapBar.text = SigoBundle.message(
+            "debug.heap.bar", formatBytes(heap.used), formatBytes(heap.total),
+            String.format(java.util.Locale.ROOT, "%.1f", 100.0 * fraction),
         )
-        else -> SigoBundle.message("debug.heap.summary.unbounded", formatBytes(heap.used), formatBytes(heap.free), heap.freeBlocks)
+        heapBar.toolTipText = SigoBundle.message("debug.heap.bar.tooltip", heap.used, heap.total)
+        heapFree.text = SigoBundle.message("debug.heap.free", formatBytes(heap.free), heap.freeBlocks)
+        heapBar.revalidate()
+        heapBar.repaint()
+    }
+
+    /** The heap's use as a bar, like the stack peaks', with the numbers on it. */
+    private inner class HeapBar : JComponent() {
+        var fraction = 0.0
+        var text = ""
+
+        override fun getPreferredSize(): Dimension {
+            val fm = getFontMetrics(font ?: UIUtil.getLabelFont())
+            val textWidth = fm.stringWidth(text) + JBUI.scale(16)
+            return Dimension(maxOf(JBUI.scale(220), textWidth), fm.height + JBUI.scale(4))
+        }
+
+        override fun paintComponent(g: Graphics) {
+            val inset = JBUI.scale(1)
+            g.color = TRACK
+            g.fillRect(0, inset, width, height - 2 * inset)
+            g.color = barColor(fraction)
+            g.fillRect(0, inset, (width * fraction.coerceIn(0.0, 1.0)).toInt(), height - 2 * inset)
+            val fm = g.getFontMetrics(font ?: UIUtil.getLabelFont())
+            g.font = font ?: UIUtil.getLabelFont()
+            g.color = if (running) UIUtil.getInactiveTextColor() else UIUtil.getLabelForeground()
+            val (tx, ty) = (width - fm.stringWidth(text)) / 2 to (height - fm.height) / 2 + fm.ascent
+            com.intellij.util.ui.GraphicsUtil.setupAntialiasing(g)
+            g.drawString(text, tx, ty)
+        }
     }
 
     private inner class IdColumn : ColumnInfo<Goroutine, Int>(SigoBundle.message("debug.goroutines.column.id")) {
@@ -250,11 +303,7 @@ class SigoGoroutinesPanel(private val process: SigoDebugProcess, parent: Disposa
             g.fillRect(0, 0, width, height)
             val f = fraction
             if (f != null) {
-                g.color = when {
-                    f >= 0.9 -> FULL
-                    f >= 0.75 -> HIGH
-                    else -> NORMAL
-                }
+                g.color = barColor(f)
                 val inset = JBUI.scale(2)
                 g.fillRect(inset, inset, ((width - 2 * inset) * f.coerceIn(0.0, 1.0)).toInt(), height - 2 * inset)
             }
@@ -266,6 +315,13 @@ class SigoGoroutinesPanel(private val process: SigoDebugProcess, parent: Disposa
         private val NORMAL = JBColor(0xC9E4C5, 0x3A5235)
         private val HIGH = JBColor(0xF5DEB0, 0x5E4A23)
         private val FULL = JBColor(0xF2B8B5, 0x6B2E2B)
+        private val TRACK = JBColor(0xE6E6E6, 0x393B40)
+
+        private fun barColor(f: Double) = when {
+            f >= 0.9 -> FULL
+            f >= 0.75 -> HIGH
+            else -> NORMAL
+        }
 
         private fun onEdt(block: () -> Unit) = ApplicationManager.getApplication().invokeLater(block)
 

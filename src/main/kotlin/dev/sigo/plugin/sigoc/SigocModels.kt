@@ -1,5 +1,7 @@
 package dev.sigo.plugin.sigoc
 
+import com.google.gson.annotations.SerializedName
+
 // JSON documents of sigoc's IDE interface. Every property has a default, so
 // Kotlin generates the no-argument constructor Gson uses and absent fields
 // keep their defaults instead of becoming null.
@@ -83,6 +85,35 @@ data class TargetSummary(
     val core: String = "",
     val fpu: String = "",
     val numCores: Int = 0,
+    val flashBytes: Long = 0,
+    val ramBytes: Long = 0,
+    /** The CPU's platform package, which a program imports to run on it. */
+    @SerializedName("package") val platformPackage: String = "",
+    /** The programmers that can flash it, comma-separated. */
+    val programmer: String = "",
+) {
+    val programmers: List<String> get() = programmer.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+/** One entry of `sigoc boards --json`: a board support package. */
+data class BoardSummary(
+    /** The board package's import path. */
+    @SerializedName("package") val boardPackage: String = "",
+    val name: String = "",
+    val vendor: String = "",
+    /** The target CPUs the board builds for, the usual one first. */
+    val cpus: List<String> = emptyList(),
+    /** The package's user LED pin; empty when the board has none. */
+    val led: String = "",
+    /** The HAL pin package the board's pins belong to. */
+    val pinPackage: String = "",
+    /** The board's usual programmer; empty for the target's default. */
+    val programmer: String = "",
+    /**
+     * The CPUs for which the board package has a USB CDC serial port:
+     * USBSerial, started by ConfigureUSBSerial(rxBuf, txBuf).
+     */
+    @SerializedName("usbSerialCpus") val usbSerialCpus: List<String>? = null,
 )
 
 /** `{"error": "..."}`, which a failing JSON command prints. */

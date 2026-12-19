@@ -37,6 +37,17 @@ internal object GoIntegration {
         }
     }
 
+    /**
+     * Turns on Go support in [module] (the Go plugin's "Go support is disabled
+     * in module" banner) unless it is on. Call on the EDT, as the Go plugin does.
+     */
+    fun enableGoSupport(module: Module) {
+        ApplicationManager.getApplication().assertIsDispatchThread()
+        if (module.isDisposed) return
+        val settings = GoModuleSettings.getInstance(module)
+        if (!settings.isGoSupportEnabled) settings.isGoSupportEnabled = true
+    }
+
     /** The custom build tags of [module]. */
     fun customTags(module: Module): List<String> =
         GoModuleSettings.getInstance(module).buildTargetSettings.customFlags.orEmpty().toList()

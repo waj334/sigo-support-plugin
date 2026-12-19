@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- The SiGo gopher, simplified for 16 px: head, ears, visor, snout. -->
+  <circle cx="3" cy="3.4" r="1.7" fill="#4fb0d2" stroke="#121c24" stroke-width="0.9"/>
+  <circle cx="13" cy="3.4" r="1.7" fill="#4fb0d2" stroke="#121c24" stroke-width="0.9"/>
+  <path d="M8 1.5C3.7 1.5 1.5 4 1.5 7.6V16H14.5V7.6C14.5 4 12.3 1.5 8 1.5Z" fill="#65cfec" stroke="#121c24" stroke-width="1"/>
+  <path d="M1.3 5.4H14.7V8.1C14.7 9.6 13.5 10.4 11.6 10.4C10.1 10.4 9 9.6 8 8.8C7 9.6 5.9 10.4 4.4 10.4C2.5 10.4 1.3 9.6 1.3 8.1Z" fill="#1b3240" stroke="#121c24" stroke-width="0.8"/>
+  <path d="M3 6.9L5.2 6.4M10.6 6.9L12.8 6.4" stroke="#96faf0" stroke-width="1.1" stroke-linecap="round"/>
+  <ellipse cx="8" cy="12.3" rx="2.7" ry="1.9" fill="#e6bf9a" stroke="#121c24" stroke-width="0.7"/>
+  <ellipse cx="8" cy="11.3" rx="1.2" ry="0.75" fill="#121c24"/>
+  <rect x="6.9" y="12.6" width="2.2" height="2" rx="0.3" fill="#ffffff" stroke="#121c24" stroke-width="0.5"/>
+  <path d="M8 12.6V14.6" stroke="#121c24" stroke-width="0.4"/>
+</svg>
