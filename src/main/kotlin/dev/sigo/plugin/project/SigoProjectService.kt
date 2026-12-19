@@ -50,6 +50,8 @@ class SigoProjectService(private val project: Project) :
         var appliedTags by string(null)
         /** The project's Go SDK before SiGo set it: what terminals get as GOROOT (SigoTerminalGoRoot). */
         var userGoRoot by string(null)
+        /** The status bar's debug backend (sigoc gdb -p); null: the run configuration's. */
+        var debugger by string(null)
     }
 
     fun interface Listener {
@@ -71,6 +73,14 @@ class SigoProjectService(private val project: Project) :
         get() = state.declined
         set(value) {
             state.declined = value
+        }
+
+    /** The status bar's debug backend, used over the run configuration's; null when unset. */
+    var debugger: String?
+        get() = state.debugger?.takeIf { it.isNotEmpty() }
+        set(value) {
+            state.debugger = value?.takeIf { it.isNotEmpty() }
+            project.messageBus.syncPublisher(TOPIC).changed()
         }
 
     val activeTarget: SigoTarget?

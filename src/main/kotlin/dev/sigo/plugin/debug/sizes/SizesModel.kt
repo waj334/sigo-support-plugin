@@ -69,6 +69,8 @@ data class SizedSymbol(
     val section: String,
     val path: String,
     val line: Int,
+    /** What data with no source is, such as "type information". */
+    val note: String = "",
 ) {
     val isFunction: Boolean get() = kind == "func"
 
@@ -83,6 +85,7 @@ data class SizedSymbol(
             section = o.str("section"),
             path = o.str("path"),
             line = o.int("line") ?: 0,
+            note = o.str("note"),
         )
     }
 }

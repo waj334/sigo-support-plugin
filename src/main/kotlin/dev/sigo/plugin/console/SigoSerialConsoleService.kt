@@ -1,7 +1,6 @@
 package dev.sigo.plugin.console
 
 import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.execution.filters.TextConsoleBuilderFactory
 import com.intellij.execution.process.KillableProcessHandler
 import com.intellij.execution.process.ProcessOutputTypes
 import com.intellij.execution.ui.ConsoleView
@@ -93,7 +92,7 @@ class SigoSerialConsoleService(private val project: Project) : Disposable {
         var spec: SerialPortSpec = spec
             private set
 
-        val console: ConsoleView = TextConsoleBuilderFactory.getInstance().createBuilder(project).console
+        val console: ConsoleView = SigoConsoleView(project)
         var content: Content? = null
 
         @Volatile

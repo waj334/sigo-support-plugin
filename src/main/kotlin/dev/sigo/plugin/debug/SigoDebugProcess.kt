@@ -7,7 +7,6 @@ import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputTypes
-import com.intellij.execution.filters.TextConsoleBuilderFactory
 import com.intellij.execution.ui.ExecutionConsole
 import com.intellij.execution.ui.RunnerLayoutUi
 import com.intellij.execution.ui.layout.PlaceInGrid
@@ -48,9 +47,11 @@ import com.intellij.xdebugger.frame.XValuePlace
 import com.intellij.xdebugger.frame.presentation.XRegularValuePresentation
 import com.intellij.xdebugger.ui.XDebugTabLayouter
 import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.console.SigoConsoleView
 import dev.sigo.plugin.debug.memory.SigoDebugContext
 import dev.sigo.plugin.debug.memory.SigoDisassemblyPanel
 import dev.sigo.plugin.debug.memory.SigoMemoryPanel
+import dev.sigo.plugin.debug.memory.hexAddress
 import dev.sigo.plugin.debug.memory.parseAddress
 import dev.sigo.plugin.debug.peripherals.SigoPeripheralsPanel
 import dev.sigo.plugin.debug.runtime.SigoGoroutinesPanel
@@ -119,7 +120,7 @@ class SigoDebugProcess(
      * doesn't attach the console it asks for to the process itself.
      */
     override fun createConsole(): ExecutionConsole =
-        TextConsoleBuilderFactory.getInstance().createBuilder(session.project).console.also { it.attachToProcess(handler) }
+        SigoConsoleView(session.project).also { it.attachToProcess(handler) }
 
     override fun getEditorsProvider() = EditorsProvider
 
@@ -131,15 +132,63 @@ class SigoDebugProcess(
                 content.isCloseable = false
                 ui.addContent(content, 0, PlaceInGrid.center, false)
             }
-            add("SigoPeripherals", SigoPeripheralsPanel(session, client::request, disposable),
+            add("SigoPeripherals", SigoPeripheralsPanel(session, client::request, disposable, { memoryViews }, ::showAddressInMemory),
                 SigoBundle.message("debug.peripherals.title"), AllIcons.Nodes.DataTables)
-            add("SigoMemory", SigoMemoryPanel(debugContext, disposable), SigoBundle.message("debug.memory.title"), AllIcons.Debugger.Db_array)
+            val memory = SigoMemoryPanel(debugContext, disposable)
+            add("SigoMemory", memory, SigoBundle.message("debug.memory.title"), AllIcons.Debugger.Db_array)
+            memoryPanel = memory
+            memoryContent = ui.findContent("SigoMemory")
+            layoutUi = ui
             add("SigoDisassembly", SigoDisassemblyPanel(debugContext, disposable),
                 SigoBundle.message("debug.disassembly.title"), AllIcons.Debugger.Frame)
             add("SigoGoroutines", SigoGoroutinesPanel(this@SigoDebugProcess, disposable),
                 SigoBundle.message("debug.goroutines.title"), AllIcons.Debugger.Threads)
             add("SigoSizes", SigoSizesPanel(this@SigoDebugProcess), SigoBundle.message("debug.sizes.title"), AllIcons.Actions.ListFiles)
         }
+    }
+
+    private var memoryPanel: SigoMemoryPanel? = null
+    private var memoryContent: com.intellij.ui.content.Content? = null
+    private var layoutUi: RunnerLayoutUi? = null
+
+    /** The memory views' numbers, in tab order. */
+    val memoryViews: List<Int> get() = memoryPanel?.viewNumbers.orEmpty()
+
+    /**
+     * Shows [value] in memory view [view]: the Memory tab comes forward with
+     * the view showing the variable's address. A global's address comes from
+     * the image's symbols; anything else's from GDB.
+     */
+    fun showInMemory(value: Value, view: Int) {
+        val path = value.path ?: return
+        debugContext.symbols().handle { table, _ -> table?.find(path.removeSurrounding("'"))?.address }.thenCompose { address ->
+            if (address != null) return@thenCompose CompletableFuture.completedFuture(address)
+            val args = buildMap<String, Any> {
+                put("expression", "(unsigned long long)&($path)")
+                put("context", "watch")
+                val frame = value.pathFrameId.takeIf { it != 0 } ?: debugContext.currentFrame?.id
+                frame?.let { put("frameId", it) }
+            }
+            client.request("evaluate", args).thenApply { body ->
+                val result = body.str("result").trim()
+                dev.sigo.plugin.debug.memory.parseAddress(result.substringBefore(' ')) ?: throw IllegalArgumentException(result)
+            }
+        }.whenComplete { address, error ->
+            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+                if (error != null || address == null) {
+                    session.reportMessage(SigoBundle.message("debug.memory.show.failed", value.name, messageOf(error ?: IllegalStateException())),
+                        com.intellij.openapi.ui.MessageType.ERROR)
+                    return@invokeLater
+                }
+                showAddressInMemory(address, view)
+            }
+        }
+    }
+
+    /** Brings the Memory tab forward with memory view [view] showing [address]. Call on the EDT. */
+    fun showAddressInMemory(address: Long, view: Int) {
+        memoryContent?.let { layoutUi?.selectAndFocus(it, true, false) }
+        memoryPanel?.show(view, address)
     }
 
     /** What the session's views use to talk to the adapter. */
@@ -494,6 +543,14 @@ class SigoDebugProcess(
             .exceptionally { error -> session.reportError(messageOf(error)); null }
     }
 
+    /** Resumes until the instruction at [address] is reached (Run to Cursor in the Disassembly tab). */
+    fun runToAddress(address: Long) {
+        val context = session.suspendContext ?: return
+        client.request("evaluate", mapOf("expression" to "tbreak *${hexAddress(address)}", "context" to "repl"))
+            .thenAccept { resume(context) }
+            .exceptionally { error -> session.reportError(messageOf(error)); null }
+    }
+
     override fun stop() {
         // The process handler disconnects (see init) when it stops.
     }
@@ -609,6 +666,15 @@ class SigoDebugProcess(
     ) : XNamedValue(json.str("name").ifEmpty { expression.orEmpty() }) {
         private val reference: Int get() = json.int("variablesReference")
 
+        /**
+         * An expression for the variable itself (the adapter's evaluateName),
+         * when there is one: its address is where a memory view shows it.
+         */
+        val path: String? get() = json.str("evaluateName").ifEmpty { expression.orEmpty() }.ifEmpty { null }
+
+        /** The frame [path] is evaluated in; 0 for the selected frame. */
+        val pathFrameId: Int get() = frameId
+
         override fun computePresentation(node: XValueNode, place: XValuePlace) {
             val value = json.str("value").ifEmpty { json.str("result") }
             node.setPresentation(null, XRegularValuePresentation(value, json.str("type").ifEmpty { null }), reference > 0)
@@ -621,7 +687,7 @@ class SigoDebugProcess(
             }
             variables(reference).thenAccept { list ->
                 val children = XValueChildrenList()
-                list.forEach { children.add(Value(it, reference)) }
+                list.forEach { children.add(Value(it, reference, frameId)) }
                 node.addChildren(children, true)
             }.exceptionally { error -> node.setErrorMessage(messageOf(error)); null }
         }

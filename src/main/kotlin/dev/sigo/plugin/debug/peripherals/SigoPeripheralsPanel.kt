@@ -11,7 +11,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.MessageType
 import com.intellij.ui.JBColor
-import com.intellij.ui.ScrollPaneFactory
+import dev.sigo.plugin.debug.tableScrollPane
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.dualView.TreeTableView
 import com.intellij.ui.treeStructure.treetable.ListTreeTableModelOnColumns
@@ -21,6 +21,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebugSessionListener
+import com.intellij.ui.PopupHandler
 import dev.sigo.plugin.SigoBundle
 import java.awt.BorderLayout
 import java.awt.Component
@@ -48,6 +49,9 @@ class SigoPeripheralsPanel(
     private val session: XDebugSession,
     private val request: (command: String, arguments: Any?) -> CompletableFuture<JsonObject>,
     parent: Disposable,
+    /** The memory views' numbers, and how to show an address in one. */
+    private val memoryViews: () -> List<Int>,
+    private val showInMemory: (address: Long, view: Int) -> Unit,
 ) : JPanel(BorderLayout()) {
     private val root = DefaultMutableTreeNode()
     private val model = ListTreeTableModelOnColumns(root, arrayOf(
@@ -120,7 +124,8 @@ class SigoPeripheralsPanel(
         top.add(toolbar.component, BorderLayout.WEST)
         top.add(search, BorderLayout.CENTER)
         add(top, BorderLayout.NORTH)
-        add(ScrollPaneFactory.createScrollPane(table), BorderLayout.CENTER)
+        add(tableScrollPane(table), BorderLayout.CENTER)
+        installMemoryMenu()
 
         session.addSessionListener(object : XDebugSessionListener {
             override fun sessionPaused() = onEdt { refresh() }
@@ -130,6 +135,50 @@ class SigoPeripheralsPanel(
     }
 
     /** Loads the register map the first time, then reads what's expanded. */
+    /** The address of a peripheral (its base), a register, or a field's register. */
+    private fun addressOf(node: Any?): Long? = when (node) {
+        is PeripheralNode -> node.peripheral.base
+        is RegisterNode -> node.register.address
+        is FieldNode -> node.registerNode.register.address
+        else -> null
+    }
+
+    /**
+     * Show in Memory View, in the table's menu: a memory view shows the
+     * selected row's address. With one memory view it acts at once; with
+     * more, a submenu picks the view.
+     */
+    private fun installMemoryMenu() {
+        val text = SigoBundle.message("action.Sigo.ShowInMemory.text")
+        table.addMouseListener(object : PopupHandler() {
+            override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
+                // The row clicked is the one the menu is about. The menu is
+                // built here, on the EDT, from the row and the views as they
+                // are now.
+                val row = table.rowAtPoint(java.awt.Point(x, y))
+                if (row < 0) return
+                table.setRowSelectionInterval(row, row)
+                val address = addressOf(table.tree.getPathForRow(row)?.lastPathComponent) ?: return
+                val views = memoryViews()
+                if (views.isEmpty()) return
+                fun show(text: String, view: Int) = object : DumbAwareAction(text) {
+                    override fun actionPerformed(e: AnActionEvent) = showInMemory(address, view)
+                    override fun update(e: AnActionEvent) {
+                        e.presentation.isEnabled = session.isSuspended
+                    }
+                    override fun getActionUpdateThread() = ActionUpdateThread.EDT
+                }
+                val menu = DefaultActionGroup()
+                if (views.size == 1) {
+                    menu.add(show(text, views.single()))
+                } else {
+                    menu.add(DefaultActionGroup(text, views.map { show(SigoBundle.message("debug.memory.view", it), it) }).apply { isPopup = true })
+                }
+                ActionManager.getInstance().createActionPopupMenu("SigoPeripheralsPopup", menu).component.show(comp, x, y)
+            }
+        })
+    }
+
     private fun refresh() {
         if (!loaded) {
             load()

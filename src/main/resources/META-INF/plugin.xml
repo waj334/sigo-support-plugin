@@ -38,6 +38,8 @@
         <postStartupActivity implementation="dev.sigo.plugin.project.SigoStartupActivity"/>
         <statusBarWidgetFactory id="SigoTarget" implementation="dev.sigo.plugin.target.SigoTargetWidgetFactory"
                                 order="first"/>
+        <statusBarWidgetFactory id="SigoDebugger" implementation="dev.sigo.plugin.target.SigoDebuggerWidgetFactory"
+                                order="after SigoTarget"/>
 
         <completion.contributor language="go"
                                 implementationClass="dev.sigo.plugin.lang.SigoDirectiveCompletionContributor"/>
@@ -103,6 +105,9 @@
             <add-to-group group-id="XDebugger.ToolWindow.TopToolbar3.Extra" anchor="first"/>
             <add-to-group group-id="XDebugger.ToolWindow.LeftToolbar" anchor="after" relative-to-action="Sigo.ResetTarget"/>
         </action>
+        <group id="Sigo.ShowInMemory" class="dev.sigo.plugin.debug.SigoShowInMemoryAction">
+            <add-to-group group-id="XDebugger.ValueGroup" anchor="last"/>
+        </group>
         <action id="Sigo.HitCondition" class="dev.sigo.plugin.debug.SigoHitConditionAction">
             <add-to-group group-id="EditorGutterPopupMenu" anchor="last"/>
             <add-to-group group-id="EditorPopupMenuDebug" anchor="last"/>

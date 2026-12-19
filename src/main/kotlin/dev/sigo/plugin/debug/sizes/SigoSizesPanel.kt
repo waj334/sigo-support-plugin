@@ -15,7 +15,7 @@ import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.ColoredTableCellRenderer
 import com.intellij.ui.JBColor
 import com.intellij.ui.JBSplitter
-import com.intellij.ui.ScrollPaneFactory
+import dev.sigo.plugin.debug.tableScrollPane
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
@@ -168,8 +168,8 @@ class SigoSizesPanel(private val process: SigoDebugProcess) : JPanel(BorderLayou
         header.add(totals)
 
         val regionsAndSections = JBSplitter(false, "SigoSizes.top", 0.55f)
-        regionsAndSections.firstComponent = ScrollPaneFactory.createScrollPane(regionTable)
-        regionsAndSections.secondComponent = ScrollPaneFactory.createScrollPane(sectionTable)
+        regionsAndSections.firstComponent = tableScrollPane(regionTable)
+        regionsAndSections.secondComponent = tableScrollPane(sectionTable)
         val symbols = JPanel(BorderLayout())
         filter.textEditor.emptyText.text = SigoBundle.message("debug.sizes.filter")
         val filters = JPanel(BorderLayout(JBUI.scale(6), 0))
@@ -179,7 +179,7 @@ class SigoSizesPanel(private val process: SigoDebugProcess) : JPanel(BorderLayou
         right.add(symbolCount)
         filters.add(right, BorderLayout.EAST)
         symbols.add(filters, BorderLayout.NORTH)
-        symbols.add(ScrollPaneFactory.createScrollPane(symbolTable), BorderLayout.CENTER)
+        symbols.add(tableScrollPane(symbolTable), BorderLayout.CENTER)
         val split = JBSplitter(true, "SigoSizes.split", 0.35f)
         split.firstComponent = regionsAndSections
         split.secondComponent = symbols
@@ -346,7 +346,10 @@ class SigoSizesPanel(private val process: SigoDebugProcess) : JPanel(BorderLayou
 
         override fun getRenderer(item: SizedSymbol): TableCellRenderer = object : ColoredTableCellRenderer() {
             override fun customizeCellRenderer(table: JTable, value: Any?, selected: Boolean, hasFocus: Boolean, row: Int, column: Int) {
-                if (item.path.isEmpty()) {
+                if (item.path.isEmpty() && item.note.isNotEmpty()) {
+                    append(item.note, SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    toolTipText = SigoBundle.message("debug.sizes.note.tooltip")
+                } else if (item.path.isEmpty()) {
                     append(SigoBundle.message("debug.sizes.noSource"), SimpleTextAttributes.GRAYED_ATTRIBUTES)
                     toolTipText = SigoBundle.message("debug.sizes.noSource.tooltip")
                 } else {

@@ -130,7 +130,8 @@ class SigoRunConfiguration(project: Project, factory: ConfigurationFactory, name
             throw ExecutionException(SigoBundle.message("run.error.no.active.target"))
         }
         val device = dev.sigo.plugin.device.SigoDeviceService.getInstance(project).selectedId
-        return SigoCommand.debugArgs(kind, options, active, device)
+        val debugger = SigoProjectService.getInstance(project).debugger
+        return SigoCommand.debugArgs(kind, options, active, device, debugger)
     }
 
     /** The sigoc arguments, resolving the active target and the toolbar's device now. */

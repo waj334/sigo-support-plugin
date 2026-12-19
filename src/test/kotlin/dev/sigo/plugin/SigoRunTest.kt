@@ -95,6 +95,12 @@ class SigoRunTest : BasePlatformTestCase() {
         java.nio.file.Files.writeString(dir.resolve("main.go"), "package main\n")
         assertEquals(listOf(dir.toString()), SigoCommand.packageArgs(o, target))
         assertEquals(dir.toString(), SigoCommand.debugArgs(SigoRunKind.DEBUG, o, target, null).last())
+
+        // The status bar's debugger is used over the configuration's backend.
+        o.programmer = "openocd"
+        val args = SigoCommand.debugArgs(SigoRunKind.DEBUG, o, target, null, debugger = "probe-rs")
+        assertEquals("probe-rs", args[args.indexOf("-p") + 1])
+        assertEquals(1, args.count { it == "-p" })
         assertEquals(dir.toString(), SigoCommand.args(SigoRunKind.FLASH, options(SigoRunKind.FLASH), target, null).last())
 
         // A package key: sigoc resolves it.

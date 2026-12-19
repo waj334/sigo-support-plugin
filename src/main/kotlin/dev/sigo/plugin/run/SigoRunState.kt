@@ -7,7 +7,6 @@ import com.intellij.execution.ExecutionResult
 import com.intellij.execution.Executor
 import com.intellij.execution.configurations.RunProfileState
 import com.intellij.execution.filters.OpenFileHyperlinkInfo
-import com.intellij.execution.filters.TextConsoleBuilderFactory
 import com.intellij.execution.process.KillableProcessHandler
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
@@ -16,6 +15,7 @@ import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.ExecutionUtil
 import com.intellij.execution.runners.ProgramRunner
 import com.intellij.execution.ui.ConsoleView
+import dev.sigo.plugin.console.SigoConsoleView
 import com.intellij.execution.ui.ConsoleViewContentType
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
@@ -63,7 +63,7 @@ class SigoRunState(
         }
         val handler = KillableProcessHandler(cmd)
         handler.setShouldKillProcessSoftly(true)
-        val console = TextConsoleBuilderFactory.getInstance().createBuilder(project).console
+        val console = SigoConsoleView(project)
         console.print(cmd.commandLineString + "\n\n", ConsoleViewContentType.SYSTEM_OUTPUT)
 
         val printer = EventPrinter(project, console, kind)

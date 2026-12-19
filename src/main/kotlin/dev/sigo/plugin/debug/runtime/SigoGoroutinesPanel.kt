@@ -10,7 +10,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.ui.ColoredTableCellRenderer
 import com.intellij.ui.JBColor
-import com.intellij.ui.ScrollPaneFactory
+import dev.sigo.plugin.debug.tableScrollPane
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.table.TableView
@@ -121,7 +121,7 @@ class SigoGoroutinesPanel(private val process: SigoDebugProcess, parent: Disposa
         centered.add(heap, java.awt.GridBagConstraints().apply { weightx = 1.0; anchor = java.awt.GridBagConstraints.WEST })
         top.add(centered, BorderLayout.CENTER)
         add(top, BorderLayout.NORTH)
-        add(ScrollPaneFactory.createScrollPane(table), BorderLayout.CENTER)
+        add(tableScrollPane(table), BorderLayout.CENTER)
         status.border = JBUI.Borders.empty(2, 8)
         status.foreground = UIUtil.getContextHelpForeground()
         add(status, BorderLayout.SOUTH)

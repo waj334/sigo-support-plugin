@@ -22,8 +22,11 @@ object SigoCommand {
      * The `sigoc gdb` arguments of a debug session (`sigoc dap` takes them in
      * its launch request). A Flash configuration debugs with its target and
      * device; its programmer only when it is also a debug backend.
+     * [debugger] is the status bar's backend: when set, it is used instead.
      */
-    fun debugArgs(kind: SigoRunKind, o: SigoRunOptions, active: SigoTarget?, selectedDevice: String?): List<String> = buildList {
+    fun debugArgs(
+        kind: SigoRunKind, o: SigoRunOptions, active: SigoTarget?, selectedDevice: String?, debugger: String? = null,
+    ): List<String> = buildList {
         val target = when {
             o.useActiveTarget -> active
             !o.configFile.isNullOrEmpty() -> SigoTarget(configFile = o.configFile, core = o.core)
@@ -32,7 +35,9 @@ object SigoCommand {
         }
         target?.let { addAll(it.buildArgs()) }
         o.opt?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("-O", it)) }
-        o.programmer?.takeIf { it.isNotEmpty() && (kind == SigoRunKind.DEBUG || it in DEBUG_BACKENDS) }?.let { addAll(listOf("-p", it)) }
+        val backend = debugger?.takeIf { it.isNotEmpty() }
+            ?: o.programmer?.takeIf { it.isNotEmpty() && (kind == SigoRunKind.DEBUG || it in DEBUG_BACKENDS) }
+        backend?.let { addAll(listOf("-p", it)) }
         val device = o.deviceId?.takeIf { it.isNotEmpty() } ?: selectedDevice?.takeIf { it.isNotEmpty() }
         device?.let { addAll(listOf("--device-id", it)) }
         if (kind == SigoRunKind.DEBUG) {

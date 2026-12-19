@@ -35,6 +35,7 @@ class SigoConsolePanel(project: Project, private val session: SigoSerialConsoleS
             object : DumbAwareAction(SigoBundle.message("console.clear"), null, AllIcons.Actions.GC) {
                 override fun actionPerformed(e: AnActionEvent) = session.clear()
             },
+            *consoleExportActions(project, session.console),
         )
         val toolbar = ActionManager.getInstance().createActionToolbar("SigoConsole", group, false)
         toolbar.targetComponent = this
