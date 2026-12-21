@@ -6,7 +6,7 @@
     <description><![CDATA[
     Support for <a href="https://si-go.dev">SiGo</a>, the Go compiler for bare-metal microcontrollers.
     <ul>
-      <li>Configures the project's Go SDK (GOROOT) from <code>sigoc root</code> and keeps it current. Terminals keep your own GOROOT: sigoc needs only SIGOROOT.</li>
+      <li>Configures the project's Go SDK (GOROOT) from <code>sigoc root</code> and keeps it current. Terminals keep your own GOROOT: sigoc needs only SIGOROOT, and get the directory holding sigoc first on PATH.</li>
       <li>Sets the Go build tags of the active SiGo target, chosen from the status bar.</li>
       <li>Completion, quick documentation and inspections for <code>//sigo:</code> directives.</li>
       <li>A JSON Schema for <code>target.yaml</code>.</li>
@@ -22,6 +22,7 @@
     <depends>com.intellij.modules.json</depends>
     <depends>org.jetbrains.plugins.go</depends>
     <depends optional="true" config-file="sigo-yaml.xml">org.jetbrains.plugins.yaml</depends>
+    <depends optional="true" config-file="sigo-terminal.xml">org.jetbrains.plugins.terminal</depends>
 
     <resource-bundle>messages.SigoBundle</resource-bundle>
 

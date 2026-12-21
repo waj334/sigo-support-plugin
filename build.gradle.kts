@@ -23,8 +23,9 @@ dependencies {
     intellijPlatform {
         create(providers.gradleProperty("platformType"), providers.gradleProperty("platformVersion"))
         // GoLand bundles the Go plugin; the YAML and JSON plugins carry the
-        // target.yaml schema support.
+        // target.yaml schema support; the terminal plugin, its PATH.
         bundledPlugin("org.jetbrains.plugins.go")
+        bundledPlugin("org.jetbrains.plugins.terminal")
         bundledPlugin("org.jetbrains.plugins.yaml")
         bundledPlugin("com.intellij.modules.json")
         testFramework(TestFrameworkType.Platform)

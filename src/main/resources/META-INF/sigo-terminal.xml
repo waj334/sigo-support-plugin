@@ -1,0 +1,6 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">
+        <!-- Last: see SigoTerminalPath. -->
+        <localTerminalCustomizer implementation="dev.sigo.plugin.project.SigoTerminalPath" order="last"/>
+    </extensions>
+</idea-plugin>
