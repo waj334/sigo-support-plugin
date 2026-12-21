@@ -3,6 +3,8 @@ package dev.sigo.plugin.debug
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessListener
@@ -90,6 +92,8 @@ class SigoDebugProcess(
     private val exceptionBreakpoints = mutableListOf<XBreakpoint<*>>()
     /** Breakpoints by the adapter's id, to report which one stopped the target. */
     private val byId = ConcurrentHashMap<Int, XBreakpoint<*>>()
+    /** An AI agent's breakpoints in a shared session (sigoc daemon), by the adapter's id. */
+    private val agentBreakpoints = ConcurrentHashMap<Int, XLineBreakpoint<*>>()
 
     /** Disposed when the session stops: listeners that resend breakpoints. */
     private val disposable = Disposer.newDisposable("SiGo debug session")
@@ -107,8 +111,13 @@ class SigoDebugProcess(
             }
         })
         handler.addProcessListener(object : ProcessListener {
-            override fun processTerminated(event: ProcessEvent) = Disposer.dispose(disposable)
+            override fun processTerminated(event: ProcessEvent) {
+                Disposer.dispose(disposable)
+                removeAgentBreakpoints()
+            }
         })
+        // Left by a session that ended without cleaning up.
+        removeAgentBreakpoints()
         handler.beforeStop = {
             runCatching { client.request("disconnect", mapOf("terminateDebuggee" to false)).get(5, TimeUnit.SECONDS) }
         }
@@ -245,7 +254,11 @@ class SigoDebugProcess(
             "output" -> output(body)
             "stopped" -> stopped(body)
             "breakpoint" -> body.getAsJsonObject("breakpoint")?.let { bp ->
-                byId[bp.int("id")]?.let { verify(it, bp) }
+                when (body.str("reason")) {
+                    "new" -> addAgentBreakpoint(bp)
+                    "removed" -> removeAgentBreakpoint(bp.int("id"))
+                    else -> byId[bp.int("id")]?.let { verify(it, bp) }
+                }
             }
             "terminated", "exited" -> if (!session.isStopped) handler.destroyProcess()
         }
@@ -268,6 +281,7 @@ class SigoDebugProcess(
     override fun getBreakpointHandlers(): Array<XBreakpointHandler<*>> = buildList {
         GoBreakpoints.lineType()?.let { add(LineHandler(it.javaClass)) }
         add(LineHandler(SigoAsmLineBreakpointType::class.java))
+        add(LineHandler(SigoAgentLineBreakpointType::class.java))
         add(FunctionHandler())
         add(ExceptionHandler(SigoPanicBreakpointType::class.java))
         add(ExceptionHandler(SigoHardFaultBreakpointType::class.java))
@@ -287,6 +301,9 @@ class SigoDebugProcess(
         override fun unregisterBreakpoint(breakpoint: XLineBreakpoint<XBreakpointProperties<*>>, temporary: Boolean) {
             val path = pathOf(breakpoint) ?: return
             lineBreakpoints[path]?.let { list -> synchronized(list) { list.removeIf { it === breakpoint } } }
+            // An agent's breakpoint the user removed: sending the file without
+            // it tells the agent.
+            agentBreakpoints.values.removeIf { it === breakpoint }
             sendLineBreakpoints(path)
         }
     }
@@ -315,6 +332,46 @@ class SigoDebugProcess(
             synchronized(exceptionBreakpoints) { exceptionBreakpoints.removeIf { it === breakpoint } }
             sendExceptionBreakpoints()
         }
+    }
+
+    /**
+     * An AI agent set a source breakpoint in the shared session: list it as
+     * an agent breakpoint. Registering it sends its file's breakpoints back,
+     * with it, which keeps it the agent's.
+     */
+    private fun addAgentBreakpoint(bp: JsonObject) {
+        val id = bp.int("id")
+        val path = bp.getAsJsonObject("source")?.str("path").orEmpty()
+        val line = bp.int("line")
+        if (id == 0 || path.isEmpty() || line <= 0 || agentBreakpoints.containsKey(id)) return
+        ApplicationManager.getApplication().invokeLater({
+            val type = XBreakpointType.EXTENSION_POINT_NAME.findExtension(SigoAgentLineBreakpointType::class.java) ?: return@invokeLater
+            val manager = XDebuggerManager.getInstance(project).breakpointManager
+            WriteAction.run<RuntimeException> {
+                val added = manager.addLineBreakpoint(type, VfsUtilCore.pathToUrl(path), line - 1, null)
+                agentBreakpoints[id] = added
+                byId[id] = added
+            }
+        }, project.disposed)
+    }
+
+    /** The agent removed its breakpoint [id]. */
+    private fun removeAgentBreakpoint(id: Int) {
+        val bp = agentBreakpoints.remove(id) ?: return
+        byId.remove(id)
+        ApplicationManager.getApplication().invokeLater({
+            WriteAction.run<RuntimeException> { XDebuggerManager.getInstance(project).breakpointManager.removeBreakpoint(bp) }
+        }, project.disposed)
+    }
+
+    /** Agent breakpoints last as long as the session. */
+    private fun removeAgentBreakpoints() {
+        agentBreakpoints.clear()
+        ApplicationManager.getApplication().invokeLater({
+            val manager = XDebuggerManager.getInstance(project).breakpointManager
+            val left = manager.getBreakpoints(SigoAgentLineBreakpointType::class.java)
+            if (left.isNotEmpty()) WriteAction.run<RuntimeException> { left.forEach(manager::removeBreakpoint) }
+        }, project.disposed)
     }
 
     /** The local path of a line breakpoint's file. */

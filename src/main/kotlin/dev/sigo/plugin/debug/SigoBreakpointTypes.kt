@@ -16,7 +16,9 @@ import com.intellij.ui.dsl.builder.COLUMNS_SHORT
 import com.intellij.ui.dsl.builder.columns
 import com.intellij.ui.dsl.builder.panel
 import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.SigoIcons
 import dev.sigo.plugin.project.SigoProjectService
+import javax.swing.Icon
 import javax.swing.JComponent
 
 /**
@@ -42,6 +44,27 @@ class SigoAsmLineBreakpointType : XLineBreakpointType<XBreakpointProperties<*>>(
     companion object {
         val ASM_EXTENSIONS = setOf("s", "S")
     }
+}
+
+/**
+ * A source line breakpoint an AI agent set in a debug session it shares
+ * with the IDE (`sigoc daemon`). The session adds and removes these as the
+ * agent does; the user may change its condition or remove it, which the
+ * agent is told. They last as long as the session.
+ */
+class SigoAgentLineBreakpointType :
+    XLineBreakpointType<XBreakpointProperties<*>>("SigoAgentLineBreakpoint", SigoBundle.message("debug.breakpoint.agent")) {
+    override fun createBreakpointProperties(file: VirtualFile, line: Int): XBreakpointProperties<*>? = null
+
+    // The gutter sets the user's own breakpoints, never these.
+    override fun canPutAt(file: VirtualFile, line: Int, project: Project): Boolean = false
+
+    override fun getEnabledIcon(): Icon = SigoIcons.AGENT_BREAKPOINT
+
+    override fun getDisabledIcon(): Icon = SigoIcons.AGENT_BREAKPOINT_DISABLED
+
+    override fun getDisplayText(breakpoint: XLineBreakpoint<XBreakpointProperties<*>>): String =
+        SigoBundle.message("debug.breakpoint.agent.description", super.getDisplayText(breakpoint))
 }
 
 class SigoFunctionBreakpointProperties : XBreakpointProperties<SigoFunctionBreakpointProperties>() {
@@ -129,4 +152,5 @@ class SigoHardFaultBreakpointType :
 
 /** The source line breakpoint types a SiGo session handles. */
 fun isSigoLineBreakpoint(breakpoint: XBreakpoint<*>): Boolean =
-    breakpoint is XLineBreakpoint<*> && (breakpoint.type.id == GoBreakpoints.GO_LINE_BREAKPOINT_ID || breakpoint.type is SigoAsmLineBreakpointType)
+    breakpoint is XLineBreakpoint<*> && (breakpoint.type.id == GoBreakpoints.GO_LINE_BREAKPOINT_ID ||
+        breakpoint.type is SigoAsmLineBreakpointType || breakpoint.type is SigoAgentLineBreakpointType)

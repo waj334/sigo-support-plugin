@@ -25,6 +25,7 @@ import dev.sigo.plugin.run.SigoRunKind
 import dev.sigo.plugin.run.SigoRunState
 import dev.sigo.plugin.sigoc.Sigoc
 import dev.sigo.plugin.sigoc.SigocException
+import dev.sigo.plugin.settings.SigoSettings
 import java.nio.file.Paths
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -58,8 +59,14 @@ class SigoDebugRunner : GenericProgramRunner<RunnerSettings>() {
             "cwd" to workDir.toString(),
             "stopOnEntry" to (configuration.kind == SigoRunKind.DEBUG && options.stopOnEntry),
         )
+        // Shared with AI agents: the project's sigoc daemon holds the session.
+        val dap = if (SigoSettings.getInstance().shareWithAgents) {
+            arrayOf("dap", "--connect", "--project", environment.project.basePath ?: workDir.toString())
+        } else {
+            arrayOf("dap")
+        }
         val cmd = try {
-            Sigoc.commandLine(workDir, "dap")
+            Sigoc.commandLine(workDir, *dap)
         } catch (e: SigocException) {
             throw ExecutionException(e.message, e)
         }

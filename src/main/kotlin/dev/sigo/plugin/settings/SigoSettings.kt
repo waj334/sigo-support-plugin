@@ -24,7 +24,16 @@ class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State())
         /** Serial console defaults: baud rate and the line ending Enter sends (lf, cr or crlf). */
         var consoleBaud by property(115200)
         var consoleEol by string("lf")
+
+        /** Debug through `sigoc dap --connect`, sharing sessions with AI agents. */
+        var shareWithAgents by property(false)
     }
+
+    var shareWithAgents: Boolean
+        get() = state.shareWithAgents
+        set(value) {
+            state.shareWithAgents = value
+        }
 
     var sigocPath: String
         get() = state.sigocPath.orEmpty()

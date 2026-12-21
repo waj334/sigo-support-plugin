@@ -47,6 +47,13 @@ class SigoConfigurable : BoundConfigurable(SigoBundle.message("plugin.name")) {
                     .comment(SigoBundle.message("settings.diagnostics.on.save.comment"))
             }
         }
+        group(SigoBundle.message("settings.group.agents")) {
+            row {
+                checkBox(SigoBundle.message("settings.share.with.agents"))
+                    .bindSelected(settings::shareWithAgents)
+                    .comment(SigoBundle.message("settings.share.with.agents.comment"))
+            }
+        }
         group(SigoBundle.message("settings.group.console")) {
             row(SigoBundle.message("settings.console.baud")) {
                 comboBox(SigoConsoleDialogs.BAUD_RATES).bindItem(

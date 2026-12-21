@@ -59,6 +59,7 @@
         <runConfigurationProducer implementation="dev.sigo.plugin.run.SigoTestConfigurationProducer"/>
         <programRunner implementation="dev.sigo.plugin.debug.SigoDebugRunner"/>
         <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoAsmLineBreakpointType"/>
+        <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoAgentLineBreakpointType"/>
         <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoFunctionBreakpointType"/>
         <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoPanicBreakpointType"/>
         <xdebugger.breakpointType implementation="dev.sigo.plugin.debug.SigoHardFaultBreakpointType"/>
@@ -92,6 +93,9 @@
             <add-to-group group-id="BuildMenu" anchor="last"/>
         </action>
         <action id="Sigo.OpenConsole" class="dev.sigo.plugin.console.SigoOpenConsoleAction" icon="AllIcons.Nodes.Console">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="Sigo.ConnectAgents" class="dev.sigo.plugin.debug.SigoConnectAgentsAction">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
         <action id="Sigo.Device" class="dev.sigo.plugin.device.SigoDeviceComboAction">

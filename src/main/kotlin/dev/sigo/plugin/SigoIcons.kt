@@ -7,4 +7,11 @@ object SigoIcons {
     /** The SiGo logo, 16×16. */
     @JvmField
     val SIGO: Icon = IconLoader.getIcon("/icons/sigo.svg", SigoIcons::class.java)
+
+    /** An AI agent's line breakpoint in a shared debug session, and disabled. */
+    @JvmField
+    val AGENT_BREAKPOINT: Icon = IconLoader.getIcon("/icons/agentBreakpoint.svg", SigoIcons::class.java)
+
+    @JvmField
+    val AGENT_BREAKPOINT_DISABLED: Icon = IconLoader.getIcon("/icons/agentBreakpointDisabled.svg", SigoIcons::class.java)
 }
