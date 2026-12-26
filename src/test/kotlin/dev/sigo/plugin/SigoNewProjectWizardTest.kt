@@ -44,13 +44,27 @@ class SigoNewProjectWizardTest : BasePlatformTestCase() {
         assertTrue(generators.extensionList.any { it is SigoProjectGenerator })
         assertTrue(ModuleBuilder.getAllBuilders().any { it is SigoModuleBuilder })
         assertEquals("SiGo", SigoProjectGenerator().name)
-        // The SVG loads and paints at its 16×16 size.
+        // The SVG resource exists and declares 16×16 dimensions; when a display is
+        // available (non-headless), also verify IconLoader paints it at 16×16.
+        // In headless CI runs IntelliJ's DummyIconManager returns 1×1 stubs.
+        val svgText = SigoIcons::class.java.getResourceAsStream("/icons/sigo.svg")?.use { stream ->
+            val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(stream)
+            assertEquals("svg", doc.documentElement.tagName)
+            assertEquals("16", doc.documentElement.getAttribute("width"))
+            assertEquals("16", doc.documentElement.getAttribute("height"))
+            assertTrue("empty SVG", doc.documentElement.childNodes.length > 0)
+            true
+        }
+        assertNotNull("missing /icons/sigo.svg resource", svgText)
+
         val icon = SigoIcons.SIGO
-        assertEquals(16, icon.iconWidth)
-        assertEquals(16, icon.iconHeight)
-        val image = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
-        image.createGraphics().also { icon.paintIcon(null, it, 0, 0) }.dispose()
-        assertTrue("the icon painted nothing", (0 until 16).any { x -> (0 until 16).any { y -> image.getRGB(x, y) ushr 24 != 0 } })
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            assertEquals(16, icon.iconWidth)
+            assertEquals(16, icon.iconHeight)
+            val image = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            image.createGraphics().also { icon.paintIcon(null, it, 0, 0) }.dispose()
+            assertTrue("the icon painted nothing", (0 until 16).any { x -> (0 until 16).any { y -> image.getRGB(x, y) ushr 24 != 0 } })
+        }
     }
 
     fun testAddsADebugConfiguration() {
