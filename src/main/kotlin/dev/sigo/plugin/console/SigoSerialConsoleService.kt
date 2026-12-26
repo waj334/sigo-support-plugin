@@ -30,6 +30,13 @@ data class SerialPortSpec(val port: String, val baud: Int, val eol: String, val 
  * re-enumerates after flashing reconnects by itself. Flashing over a serial
  * port needs the port, so a flash [suspend]s the sessions and [resume]s
  * them when it's done.
+ *
+ * With debug sessions shared with AI agents, the console is the project's
+ * sigoc daemon's (`sigoc monitor --connect`): the daemon monitors the port,
+ * keeps its output from boot on (shown again when the tab reconnects), lets
+ * agents read the same output, and closes the port itself while a board is
+ * programmed, so those tabs aren't suspended. The daemon monitors one port:
+ * opening another moves its tab there.
  */
 @Service(Service.Level.PROJECT)
 class SigoSerialConsoleService(private val project: Project) : Disposable {
@@ -39,7 +46,8 @@ class SigoSerialConsoleService(private val project: Project) : Disposable {
     fun open(spec: SerialPortSpec, focus: Boolean = true) {
         ApplicationManager.getApplication().assertIsDispatchThread()
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID) ?: return
-        val existing = sessions.firstOrNull { it.spec.port == spec.port }
+        val shared = SigoSettings.getInstance().shareWithAgents
+        val existing = sessions.firstOrNull { it.spec.port == spec.port || (shared && it.shared) }
         if (existing != null) {
             if (existing.spec != spec) existing.restart(spec)
             else if (!existing.isRunning) existing.start()
@@ -67,9 +75,12 @@ class SigoSerialConsoleService(private val project: Project) : Disposable {
 
     val hasSessions: Boolean get() = sessions.isNotEmpty()
 
-    /** Stops every running session, to free its port for a flash. Returns the sessions to [resume]. */
+    /**
+     * Stops every running session, to free its port for a flash. Returns the sessions to [resume].
+     * The daemon's ([Session.shared]) close the port themselves.
+     */
     fun suspend(): List<Any> {
-        val stopped = sessions.filter { it.isRunning }
+        val stopped = sessions.filter { it.isRunning && !it.shared }
         stopped.forEach { it.stop(SigoBundle.message("console.suspended")) }
         return stopped
     }
@@ -100,10 +111,20 @@ class SigoSerialConsoleService(private val project: Project) : Disposable {
 
         val isRunning: Boolean get() = handler?.let { !it.isProcessTerminated && !it.isProcessTerminating } == true
 
+        /** The port is the sigoc daemon's, shared with agents (`sigoc monitor --connect`). */
+        var shared: Boolean = false
+            private set
+
         fun start() {
             if (isRunning) return
+            shared = SigoSettings.getInstance().shareWithAgents
             val args = mutableListOf("monitor", "--wait", "--baud", spec.baud.toString(), "--eol", spec.eol)
             if (spec.port.isNotEmpty()) args += listOf("--port", spec.port)
+            if (shared) {
+                args += listOf("--connect", "--project", project.basePath ?: ".")
+                // The daemon sends what it kept from the start: the tab shows it once.
+                console.clear()
+            }
             val h = try {
                 MonitorProcessHandler(Sigoc.commandLine(null, *args.toTypedArray()))
             } catch (e: Exception) {

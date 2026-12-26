@@ -54,6 +54,7 @@ class SigoRunState(
     override fun execute(executor: Executor, runner: ProgramRunner<*>): ExecutionResult {
         val options = configuration.options
         val kind = configuration.kind
+        if (kind == SigoRunKind.FLASH) debugSessionFor(options)?.let { return flashThroughDebugger(it) }
         val args = configuration.commandArgs()
         val workDir = Paths.get(options.workDir.orEmpty())
         val cmd = try {
@@ -92,6 +93,47 @@ class SigoRunState(
                 }, project.disposed)
             }
         })
+        return DefaultExecutionResult(console, handler)
+    }
+
+    /** An open SiGo debug session on the board this flash programs: one debugging the same directory. */
+    private fun debugSessionFor(options: SigoRunOptions): dev.sigo.plugin.debug.SigoDebugProcess? {
+        val dir = Paths.get(options.workDir.orEmpty()).normalize().toString()
+        return dev.sigo.plugin.debug.sigoSessions(project).filter { !it.isStopped }
+            .mapNotNull { it.debugProcess as? dev.sigo.plugin.debug.SigoDebugProcess }
+            .firstOrNull { Paths.get(it.workDir).normalize().toString() == dir }
+    }
+
+    /**
+     * The board is being debugged, and its probe is the debugger's: a
+     * session that programs the board restarts, which builds, programs and
+     * attaches again with the breakpoints. One that only attached is offered
+     * to be stopped first.
+     */
+    private fun flashThroughDebugger(debug: dev.sigo.plugin.debug.SigoDebugProcess): ExecutionResult {
+        val console = SigoConsoleView(project)
+        val handler = com.intellij.execution.process.NopProcessHandler()
+        val name = debug.session.sessionName
+        val env = debug.environment
+        if (debug.programs && env != null) {
+            console.print(SigoBundle.message("run.flash.via.debugger", name) + "\n", ConsoleViewContentType.SYSTEM_OUTPUT)
+            ApplicationManager.getApplication().invokeLater({ ExecutionUtil.restart(env) }, project.disposed)
+        } else {
+            console.print(SigoBundle.message("run.flash.debugger.attached", name) + "\n", ConsoleViewContentType.ERROR_OUTPUT)
+            SigoNotifications.create(SigoBundle.message("run.flash.debugger.attached", name), NotificationType.WARNING)
+                .addAction(NotificationAction.createSimpleExpiring(SigoBundle.message("run.flash.stop.debugger")) {
+                    debug.processHandler.addProcessListener(object : ProcessListener {
+                        override fun processTerminated(event: ProcessEvent) {
+                            ApplicationManager.getApplication().invokeLater({ ExecutionUtil.restart(environment) }, project.disposed)
+                        }
+                    })
+                    debug.session.stop()
+                })
+                .notify(project)
+        }
+        // Nothing runs here: the run ends once it has started (a handler
+        // ends after its startNotify, which the runner calls).
+        handler.destroyProcess()
         return DefaultExecutionResult(console, handler)
     }
 

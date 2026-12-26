@@ -82,6 +82,17 @@ class SigoDebugProcess(
     private val project: Project = session.project
     private val client = DapClient(handler.process.inputStream, handler.process.outputStream, ::onEvent, ::onAdapterClosed)
 
+    /**
+     * How the session was started: its run environment, to restart it (a
+     * Flash configuration programs the board through it), and its working
+     * directory.
+     */
+    @Volatile var environment: com.intellij.execution.runners.ExecutionEnvironment? = null
+    @Volatile var workDir: String = ""
+
+    /** Whether the session programs the board when it starts (launch), as opposed to attaching. */
+    val programs: Boolean get() = request == "launch"
+
     /** Called once GDB is attached (the "initialized" event): programming is done. */
     @Volatile var onAttached: (() -> Unit)? = null
 
@@ -94,6 +105,8 @@ class SigoDebugProcess(
     private val byId = ConcurrentHashMap<Int, XBreakpoint<*>>()
     /** An AI agent's breakpoints in a shared session (sigoc daemon), by the adapter's id. */
     private val agentBreakpoints = ConcurrentHashMap<Int, XLineBreakpoint<*>>()
+
+    private val agentRegistry = SigoAgentBreakpoints.getInstance(project)
 
     /** Disposed when the session stops: listeners that resend breakpoints. */
     private val disposable = Disposer.newDisposable("SiGo debug session")
@@ -117,7 +130,7 @@ class SigoDebugProcess(
             }
         })
         // Left by a session that ended without cleaning up.
-        removeAgentBreakpoints()
+        agentRegistry.removeOrphans()
         handler.beforeStop = {
             runCatching { client.request("disconnect", mapOf("terminateDebuggee" to false)).get(5, TimeUnit.SECONDS) }
         }
@@ -253,6 +266,9 @@ class SigoDebugProcess(
             }
             "output" -> output(body)
             "stopped" -> stopped(body)
+            // Another client (an AI agent) resumed the shared session's
+            // target: the stop the IDE shows is over.
+            "continued" -> if (session.isSuspended) session.sessionResumed()
             "breakpoint" -> body.getAsJsonObject("breakpoint")?.let { bp ->
                 when (body.str("reason")) {
                     "new" -> addAgentBreakpoint(bp)
@@ -261,6 +277,78 @@ class SigoDebugProcess(
                 }
             }
             "terminated", "exited" -> if (!session.isStopped) handler.destroyProcess()
+            "sigo/control" -> control(body)
+        }
+    }
+
+    /**
+     * Who drives the target in a session shared with AI agents (sigoc
+     * daemon): "ide" (the user, from a pause, step or reset until they
+     * continue or hand control over), "agent", or "" (nobody). Null in a
+     * session that isn't shared.
+     */
+    @Volatile var controller: String? = null
+        private set
+
+    /** The AI agents connected to the shared session. */
+    @Volatile var agents: Int = 0
+        private set
+
+    /** Whether the session is shared with AI agents through the sigoc daemon. */
+    val shared: Boolean get() = controller != null
+
+    /** The last stop, for [stopSummary]. */
+    @Volatile private var lastStop: JsonObject? = null
+    @Volatile private var lastFault: SigoFault? = null
+
+    private fun control(body: JsonObject) {
+        val now = body.str("controller")
+        val before = controller
+        controller = now
+        agents = body.int("agents")
+        if (before == null || before == now) return
+        val text = when (now) {
+            "agent" -> SigoBundle.message("debug.control.agent")
+            "ide" -> SigoBundle.message("debug.control.ide")
+            else -> if (before == "ide") SigoBundle.message("debug.control.released") else null
+        }
+        text?.let { handler.print(it + "\n", ProcessOutputTypes.SYSTEM) }
+    }
+
+    /** Hands run control to the agent without resuming the target. */
+    fun handControlToAgent() {
+        client.request("sigo/handControl").exceptionally { error ->
+            session.reportError(messageOf(error))
+            null
+        }
+    }
+
+    /**
+     * The current stop, as text to give an AI agent: why the target stopped,
+     * the decoded fault at an exception, and the stopped goroutine's stack.
+     */
+    fun stopSummary(): CompletableFuture<String> {
+        val stop = lastStop ?: return CompletableFuture.completedFuture(SigoBundle.message("debug.ask.running"))
+        val thread = threadOf(null)
+        return stackTrace(thread, 0, 20).handle { frames, _ ->
+            buildString {
+                append("The SiGo firmware stopped")
+                stop.str("reason").takeIf { it.isNotEmpty() }?.let { append(" (").append(it).append(")") }
+                stop.str("description").takeIf { it.isNotEmpty() }?.let { append(": ").append(it) }
+                appendLine(".")
+                lastFault?.let { appendLine().append(it.report()) }
+                if (!frames.isNullOrEmpty()) {
+                    appendLine().appendLine("Stack of the stopped goroutine (thread $thread):")
+                    frames.forEach { f ->
+                        append("  ").append(f.name)
+                        if (f.path.isNotEmpty()) append("  ").append(f.path).append(':').append(f.line)
+                        appendLine()
+                    }
+                }
+                session.currentStackFrame?.sourcePosition?.let {
+                    appendLine().appendLine("Selected in the IDE: ${it.file.path}:${it.line + 1}")
+                }
+            }
         }
     }
 
@@ -291,6 +379,8 @@ class SigoDebugProcess(
     private inner class LineHandler(type: Class<out XBreakpointType<*, *>>) :
         XBreakpointHandler<XLineBreakpoint<XBreakpointProperties<*>>>(type as Class<out XBreakpointType<XLineBreakpoint<XBreakpointProperties<*>>, *>>) {
         override fun registerBreakpoint(breakpoint: XLineBreakpoint<XBreakpointProperties<*>>) {
+            // Another board's agent breakpoint (another session's) isn't ours to send.
+            if (breakpoint.type is SigoAgentLineBreakpointType && !agentRegistry.owns(this@SigoDebugProcess, breakpoint)) return
             val path = pathOf(breakpoint) ?: return
             lineBreakpoints.getOrPut(path) { mutableListOf() }.let { list ->
                 synchronized(list) { list.removeIf { it === breakpoint }; list += breakpoint }
@@ -303,7 +393,7 @@ class SigoDebugProcess(
             lineBreakpoints[path]?.let { list -> synchronized(list) { list.removeIf { it === breakpoint } } }
             // An agent's breakpoint the user removed: sending the file without
             // it tells the agent.
-            agentBreakpoints.values.removeIf { it === breakpoint }
+            if (agentBreakpoints.values.removeIf { it === breakpoint }) agentRegistry.forget(breakpoint)
             sendLineBreakpoints(path)
         }
     }
@@ -345,12 +435,19 @@ class SigoDebugProcess(
         val line = bp.int("line")
         if (id == 0 || path.isEmpty() || line <= 0 || agentBreakpoints.containsKey(id)) return
         ApplicationManager.getApplication().invokeLater({
-            val type = XBreakpointType.EXTENSION_POINT_NAME.findExtension(SigoAgentLineBreakpointType::class.java) ?: return@invokeLater
-            val manager = XDebuggerManager.getInstance(project).breakpointManager
-            WriteAction.run<RuntimeException> {
-                val added = manager.addLineBreakpoint(type, VfsUtilCore.pathToUrl(path), line - 1, null)
-                agentBreakpoints[id] = added
-                byId[id] = added
+            if (session.isStopped) return@invokeLater
+            @Suppress("UNCHECKED_CAST")
+            val added = agentRegistry.acquire(this, VfsUtilCore.pathToUrl(path), line - 1) as? XLineBreakpoint<XBreakpointProperties<*>>
+                ?: return@invokeLater
+            agentBreakpoints[id] = added
+            byId[id] = added
+            // Listed already by another board's session: the debugger
+            // registered it here before this session owned it.
+            val list = lineBreakpoints.getOrPut(path) { mutableListOf() }
+            val known = synchronized(list) { list.any { it === added } }
+            if (!known && added.isEnabled) {
+                synchronized(list) { list += added }
+                sendLineBreakpoints(path)
             }
         }, project.disposed)
     }
@@ -359,19 +456,14 @@ class SigoDebugProcess(
     private fun removeAgentBreakpoint(id: Int) {
         val bp = agentBreakpoints.remove(id) ?: return
         byId.remove(id)
-        ApplicationManager.getApplication().invokeLater({
-            WriteAction.run<RuntimeException> { XDebuggerManager.getInstance(project).breakpointManager.removeBreakpoint(bp) }
-        }, project.disposed)
+        pathOf(bp)?.let { path -> lineBreakpoints[path]?.let { list -> synchronized(list) { list.removeIf { it === bp } } } }
+        agentRegistry.release(this, bp)
     }
 
-    /** Agent breakpoints last as long as the session. */
+    /** Agent breakpoints last as long as the sessions that show them. */
     private fun removeAgentBreakpoints() {
         agentBreakpoints.clear()
-        ApplicationManager.getApplication().invokeLater({
-            val manager = XDebuggerManager.getInstance(project).breakpointManager
-            val left = manager.getBreakpoints(SigoAgentLineBreakpointType::class.java)
-            if (left.isNotEmpty()) WriteAction.run<RuntimeException> { left.forEach(manager::removeBreakpoint) }
-        }, project.disposed)
+        agentRegistry.releaseAll(this)
     }
 
     /** The local path of a line breakpoint's file. */
@@ -456,7 +548,12 @@ class SigoDebugProcess(
     }
 
     private fun markVerified(bp: XBreakpoint<*>) {
-        if (bp is XLineBreakpoint<*>) session.setBreakpointVerified(bp)
+        when {
+            // The platform's verified icon would hide that it's an agent's.
+            bp is XLineBreakpoint<*> && bp.type is SigoAgentLineBreakpointType ->
+                session.updateBreakpointPresentation(bp, dev.sigo.plugin.SigoIcons.AGENT_BREAKPOINT, null)
+            bp is XLineBreakpoint<*> -> session.setBreakpointVerified(bp)
+        }
     }
 
     /** A line breakpoint shows why it's invalid; others say it in the console. */
@@ -493,6 +590,8 @@ class SigoDebugProcess(
     }
 
     private fun report(context: SuspendContext, body: JsonObject) {
+        lastStop = body
+        lastFault = null
         val reason = body.str("reason")
         val hit = body.getAsJsonArray("hitBreakpointIds")?.mapNotNull { byId[it.asInt] }.orEmpty()
         val breakpoint: XBreakpoint<*>? = when {
@@ -508,7 +607,43 @@ class SigoDebugProcess(
         } else {
             session.positionReached(context)
         }
+        if (reason == "exception") explainFault()
     }
+
+    /**
+     * At a panic or hard fault stop: prints what it was (the decoded fault
+     * registers, the faulting line and its caller) to the debug console and
+     * says it in a balloon that links to the faulting line.
+     */
+    private fun explainFault() {
+        client.request("sigo/fault").thenAccept { body ->
+            val fault = SigoFault.parse(body)
+            lastFault = fault
+            handler.print("\n" + fault.report(), ProcessOutputTypes.STDERR)
+            val location = fault.location?.takeIf { it.file.isNotEmpty() && it.line > 0 }
+            val text = if (location != null) {
+                SigoBundle.message("debug.fault.balloon.at", escape(fault.title), escape(location.toString()))
+            } else {
+                SigoBundle.message("debug.fault.balloon", escape(fault.title))
+            }
+            ApplicationManager.getApplication().invokeLater({
+                if (session.isStopped) return@invokeLater
+                session.reportMessage(text, com.intellij.openapi.ui.MessageType.ERROR) { event ->
+                    if (event.eventType != javax.swing.event.HyperlinkEvent.EventType.ACTIVATED || location == null) return@reportMessage
+                    LocalFileSystem.getInstance().findFileByPath(location.file)?.let { file ->
+                        com.intellij.openapi.fileEditor.OpenFileDescriptor(project, file, location.line - 1, 0).navigate(true)
+                    }
+                }
+            }, project.disposed)
+        }.exceptionally { error ->
+            // An adapter without sigo/fault, or nothing to decode: the stop
+            // itself still shows.
+            LOG.info("decoding the exception stop: ${messageOf(error)}")
+            null
+        }
+    }
+
+    private fun escape(text: String): String = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(text)
 
     fun stackTrace(threadId: Int, start: Int, levels: Int): CompletableFuture<List<Frame>> =
         client.request("stackTrace", mapOf("threadId" to threadId, "startFrame" to start, "levels" to levels))
@@ -536,6 +671,7 @@ class SigoDebugProcess(
     }
 
     override fun resume(context: XSuspendContext?) {
+        lastStop = null
         if (resetOnResume) {
             resetOnResume = false
             reset(false)

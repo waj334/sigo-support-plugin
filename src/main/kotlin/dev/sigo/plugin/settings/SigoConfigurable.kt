@@ -12,6 +12,7 @@ import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
+import com.intellij.ui.dsl.builder.selected
 import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.console.SigoConsoleDialogs
 import dev.sigo.plugin.sigoc.Sigoc
@@ -48,10 +49,30 @@ class SigoConfigurable : BoundConfigurable(SigoBundle.message("plugin.name")) {
             }
         }
         group(SigoBundle.message("settings.group.agents")) {
+            lateinit var share: com.intellij.ui.dsl.builder.Cell<javax.swing.JCheckBox>
             row {
-                checkBox(SigoBundle.message("settings.share.with.agents"))
+                share = checkBox(SigoBundle.message("settings.share.with.agents"))
                     .bindSelected(settings::shareWithAgents)
                     .comment(SigoBundle.message("settings.share.with.agents.comment"))
+            }
+            indent {
+                row {
+                    checkBox(SigoBundle.message("settings.agents.flash"))
+                        .bindSelected(settings::agentsMayFlash)
+                        .enabledIf(share.selected)
+                }
+                row {
+                    checkBox(SigoBundle.message("settings.agents.write"))
+                        .bindSelected(settings::agentsMayWrite)
+                        .enabledIf(share.selected)
+                        .comment(SigoBundle.message("settings.agents.gates.comment"))
+                }
+                row {
+                    checkBox(SigoBundle.message("settings.keep.probe"))
+                        .bindSelected(settings::keepProbeConnected)
+                        .enabledIf(share.selected)
+                        .comment(SigoBundle.message("settings.keep.probe.comment"))
+                }
             }
         }
         group(SigoBundle.message("settings.group.console")) {

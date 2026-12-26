@@ -14,4 +14,17 @@ object SigoIcons {
 
     @JvmField
     val AGENT_BREAKPOINT_DISABLED: Icon = IconLoader.getIcon("/icons/agentBreakpointDisabled.svg", SigoIcons::class.java)
+
+    /** The SiGo logo with the shared debug sessions' state: no board debugged, running, halted, faulted. */
+    @JvmField
+    val SIGO_IDLE: Icon = IconLoader.getIcon("/icons/sigoIdle.svg", SigoIcons::class.java)
+
+    @JvmField
+    val SIGO_RUNNING: Icon = IconLoader.getIcon("/icons/sigoRunning.svg", SigoIcons::class.java)
+
+    @JvmField
+    val SIGO_HALTED: Icon = IconLoader.getIcon("/icons/sigoHalted.svg", SigoIcons::class.java)
+
+    @JvmField
+    val SIGO_FAULTED: Icon = IconLoader.getIcon("/icons/sigoFaulted.svg", SigoIcons::class.java)
 }

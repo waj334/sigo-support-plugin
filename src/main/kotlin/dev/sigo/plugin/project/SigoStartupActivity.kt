@@ -2,6 +2,7 @@ package dev.sigo.plugin.project
 
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import dev.sigo.plugin.SigoBundle
@@ -11,16 +12,23 @@ import dev.sigo.plugin.settings.SigoSettings
 
 /**
  * On project open: refreshes a configured SiGo project (restaging a stale
- * SDK, rewriting the tags), and offers to configure a detected one.
+ * SDK, rewriting the tags), and offers to configure a detected one; then
+ * [SigoProjectWatcher] watches for the project becoming one later.
  */
 class SigoStartupActivity : ProjectActivity {
     override suspend fun execute(project: Project) {
         // The New Project wizard configures the projects it creates.
         if (SigoProjectCreator.isNew(project)) {
             SigoProjectCreator.setUpIfNew(project)
+            project.service<SigoProjectWatcher>().start(sigo = false)
             return
         }
-        if (!SigoProjectDetector.isSigoProject(project)) return
+        val sigo = SigoProjectDetector.isSigoProject(project)
+        if (sigo) activate(project)
+        project.service<SigoProjectWatcher>().start(sigo)
+    }
+
+    internal fun activate(project: Project) {
         val service = SigoProjectService.getInstance(project)
         when {
             service.isConfigured -> service.configure(quiet = true)

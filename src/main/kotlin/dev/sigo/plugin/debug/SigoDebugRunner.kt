@@ -52,16 +52,22 @@ class SigoDebugRunner : GenericProgramRunner<RunnerSettings>() {
         FileDocumentManager.getInstance().saveAllDocuments()
 
         val workDir = Paths.get(options.workDir.orEmpty())
-        val args = configuration.debugArgs()
-        val attach = configuration.kind == SigoRunKind.DEBUG && options.attach
+        // The toolbar's Attach: debug the image sigoc last programmed, without
+        // building or programming.
+        val attachLast = environment.getUserData(ATTACH_LAST) == true
+        val args = if (attachLast) listOf("--last-image") + configuration.debugArgs() else configuration.debugArgs()
+        val attach = attachLast || (configuration.kind == SigoRunKind.DEBUG && options.attach)
         val launch = mapOf(
             "args" to args,
             "cwd" to workDir.toString(),
-            "stopOnEntry" to (configuration.kind == SigoRunKind.DEBUG && options.stopOnEntry),
+            "stopOnEntry" to (!attachLast && configuration.kind == SigoRunKind.DEBUG && options.stopOnEntry),
         )
         // Shared with AI agents: the project's sigoc daemon holds the session.
-        val dap = if (SigoSettings.getInstance().shareWithAgents) {
-            arrayOf("dap", "--connect", "--project", environment.project.basePath ?: workDir.toString())
+        val settings = SigoSettings.getInstance()
+        val dap = if (settings.shareWithAgents) {
+            arrayOf("dap", "--connect", "--project", environment.project.basePath ?: workDir.toString(),
+                "--allow-flash=${settings.agentsMayFlash}", "--allow-writes=${settings.agentsMayWrite}",
+                "--keep-servers=${settings.keepProbeConnected}")
         } else {
             arrayOf("dap")
         }
@@ -91,7 +97,11 @@ class SigoDebugRunner : GenericProgramRunner<RunnerSettings>() {
 
         val starter = object : XDebugProcessStarter() {
             override fun start(session: XDebugSession): XDebugProcess =
-                SigoDebugProcess(session, handler, if (attach) "attach" else "launch", launch).also { it.onAttached = resume }
+                SigoDebugProcess(session, handler, if (attach) "attach" else "launch", launch).also {
+                    it.onAttached = resume
+                    it.environment = environment
+                    it.workDir = workDir.toString()
+                }
         }
         return try {
             startSession(XDebuggerManager.getInstance(project), environment, starter)
@@ -102,6 +112,9 @@ class SigoDebugRunner : GenericProgramRunner<RunnerSettings>() {
     }
 
     companion object {
+        /** Set on an environment by [SigoAttachAction]. */
+        val ATTACH_LAST = com.intellij.openapi.util.Key.create<Boolean>("sigo.attach.last")
+
         /**
          * Starts a debug session and returns its tab. From 2025.3 the session
          * builder returns the tab; `XDebugSession.getRunContentDescriptor` is
