@@ -189,11 +189,11 @@ class SigoBuildService(private val project: Project) : Disposable {
 
         init {
             val descriptor = DefaultBuildDescriptor(id, title, workDir.toString(), System.currentTimeMillis())
-            manager.onEvent(id, SigoStartBuildEvent(descriptor, title))
+            manager.onEvent(id, createStartBuildEvent(descriptor, title))
         }
 
         fun output(text: String) {
-            manager.onEvent(id, SigoOutputEvent(id, text + "\n", true))
+            manager.onEvent(id, createOutputBuildEvent(id, text + "\n", true))
         }
 
         fun progress(core: String, phase: String, status: String) {

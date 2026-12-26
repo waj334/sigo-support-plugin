@@ -41,9 +41,21 @@ internal abstract class SigoEvent(
     override fun getDescription(): String? = null
 }
 
-internal class SigoStartBuildEvent(private val descriptor: BuildDescriptor, message: String) :
-    SigoEvent(descriptor.id, null, message), StartBuildEvent {
-    override fun getBuildDescriptor(): BuildDescriptor = descriptor
+/**
+ * Creates a [StartBuildEvent] using `StartBuildEvent.builder` on 2025.3+
+ * (where `StartBuildEvent` is `@NonExtendable`), falling back to
+ * `StartBuildEventImpl` on 2025.1–2025.2.
+ */
+internal fun createStartBuildEvent(descriptor: BuildDescriptor, message: String): StartBuildEvent {
+    try {
+        val builderMethod = StartBuildEvent::class.java.getMethod("builder", String::class.java, BuildDescriptor::class.java)
+        val builder = builderMethod.invoke(null, message, descriptor)
+        return builder.javaClass.getMethod("build").invoke(builder) as StartBuildEvent
+    } catch (_: NoSuchMethodException) {
+        val impl = Class.forName("com.intellij.build.events.impl.StartBuildEventImpl")
+        return impl.getConstructor(BuildDescriptor::class.java, String::class.java)
+            .newInstance(descriptor, message) as StartBuildEvent
+    }
 }
 
 internal class SigoFinishBuildEvent(buildId: Any, message: String, private val result: EventResult) :
@@ -59,12 +71,24 @@ internal class SigoFinishEvent(id: Any, parentId: Any, message: String, private 
     override fun getResult(): EventResult = result
 }
 
-/** Console output. 2025.1 reads isStdOut, 2026.3 getOutputType. */
-internal class SigoOutputEvent(parentId: Any, message: String, private val stdout: Boolean) :
-    SigoEvent(Any(), parentId, message), OutputBuildEvent {
-    override fun isStdOut(): Boolean = stdout
-    @Suppress("unused") // An interface method from 2026.3.
-    fun getOutputType(): ProcessOutputType = if (stdout) ProcessOutputType.STDOUT else ProcessOutputType.STDERR
+/**
+ * Creates an [OutputBuildEvent] using `OutputBuildEvent.builder` on 2025.3+
+ * (avoiding the deprecated `isStdOut()` override), falling back to
+ * `OutputBuildEventImpl` on 2025.1–2025.2.
+ */
+internal fun createOutputBuildEvent(parentId: Any, message: String, stdout: Boolean): BuildEvent {
+    try {
+        val builderMethod = OutputBuildEvent::class.java.getMethod("builder", String::class.java)
+        var builder = builderMethod.invoke(null, message)
+        builder = builder.javaClass.getMethod("withParentId", Any::class.java).invoke(builder, parentId)
+        val outputType = if (stdout) ProcessOutputType.STDOUT else ProcessOutputType.STDERR
+        builder = builder.javaClass.getMethod("withOutputType", ProcessOutputType::class.java).invoke(builder, outputType)
+        return builder.javaClass.getMethod("build").invoke(builder) as BuildEvent
+    } catch (_: NoSuchMethodException) {
+        val impl = Class.forName("com.intellij.build.events.impl.OutputBuildEventImpl")
+        return impl.getConstructor(Any::class.java, String::class.java, Boolean::class.javaPrimitiveType)
+            .newInstance(parentId, message, stdout) as BuildEvent
+    }
 }
 
 internal open class SigoMessageEvent(
