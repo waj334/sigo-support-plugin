@@ -41,7 +41,8 @@ fun consoleExportActions(project: Project, console: ConsoleView): Array<AnAction
     object : DumbAwareAction(SigoBundle.message("console.save"), null, AllIcons.Actions.MenuSaveall) {
         override fun actionPerformed(e: AnActionEvent) {
             val text = consoleText(console)
-            val descriptor = FileSaverDescriptor(SigoBundle.message("console.save.title"), "", "log", "txt")
+            val descriptor = FileSaverDescriptor(SigoBundle.message("console.save.title"), "")
+                .apply { withExtensionFilter("log", "txt") }
             val target = FileChooserFactory.getInstance().createSaveFileDialog(descriptor, project)
                 .save(null as Path?, "console.log") ?: return
             try {

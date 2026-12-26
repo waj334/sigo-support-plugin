@@ -416,7 +416,7 @@ class SigoDisassemblyPanel(private val context: SigoDebugContext, parent: Dispos
     /** The faint breakpoint over a hovered line number. */
     private class HoverBreakpointIcon(private val address: Long) : GutterIconRenderer() {
         override fun getIcon(): Icon = IconLoader.getTransparentIcon(AllIcons.Debugger.Db_set_breakpoint, 0.5f)
-        override fun getAlignment() = Alignment.LINE_NUMBERS
+        override fun getAlignment() = Alignment.LEFT
         override fun getTooltipText(): String = SigoBundle.message("debug.disassembly.breakpoint.add", hexAddress(address))
         override fun equals(other: Any?) = other is HoverBreakpointIcon && other.address == address
         override fun hashCode() = address.hashCode()
@@ -517,7 +517,7 @@ class SigoDisassemblyPanel(private val context: SigoDebugContext, parent: Dispos
 
     private class BreakpointIcon(private val address: Long, private val verified: Boolean) : GutterIconRenderer() {
         override fun getIcon(): Icon = if (verified) AllIcons.Debugger.Db_set_breakpoint else AllIcons.Debugger.Db_invalid_breakpoint
-        override fun getAlignment() = Alignment.LINE_NUMBERS
+        override fun getAlignment() = Alignment.LEFT
         override fun getTooltipText(): String = SigoBundle.message("debug.disassembly.breakpoint", hexAddress(address))
         override fun equals(other: Any?) = other is BreakpointIcon && other.address == address && other.verified == verified
         override fun hashCode() = address.hashCode() * 31 + verified.hashCode()

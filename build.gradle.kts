@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
@@ -14,6 +15,9 @@ kotlin {
         // The oldest supported IDE (2025.1) bundles Kotlin 2.1.
         apiVersion = KotlinVersion.KOTLIN_2_1
         languageVersion = KotlinVersion.KOTLIN_2_1
+        // Avoid generating synthetic compatibility bridges for deprecated
+        // default methods on Java interfaces (e.g. StatusBarWidget).
+        jvmDefault = JvmDefaultMode.NO_COMPATIBILITY
     }
 }
 
