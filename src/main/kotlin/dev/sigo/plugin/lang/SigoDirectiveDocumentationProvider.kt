@@ -8,6 +8,7 @@ import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.asm.SigoAsmFile
 
 /** Quick documentation for SiGo directive comments. */
 class SigoDirectiveDocumentationProvider : AbstractDocumentationProvider() {
@@ -21,6 +22,9 @@ class SigoDirectiveDocumentationProvider : AbstractDocumentationProvider() {
     override fun generateDoc(element: PsiElement?, originalElement: PsiElement?): String? {
         val comment = element as? PsiComment ?: return null
         val directive = DirectiveComment.parse(comment) ?: return null
+        // When hovered from a `.S`/`.s` file reference, let SigoAsmDocumentationProvider show
+        // the concrete `#define NAME VALUE` doc instead of generic `//sigo:define` directive help.
+        if (directive.name == "define" && originalElement?.containingFile is SigoAsmFile) return null
         val info = SigoDirectives.getInstance().find(directive.prefix, directive.name) ?: return null
         val esc = StringUtil::escapeXmlEntities
         return buildString {

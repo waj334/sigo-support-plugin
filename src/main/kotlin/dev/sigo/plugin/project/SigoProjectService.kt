@@ -562,6 +562,7 @@ class SigoProjectService(private val project: Project) :
                     activeContext = SdkContext.SIGO
                     project.messageBus.syncPublisher(TOPIC).changed()
                 }
+                GoIntegration.cleanResolveCache(project)
             }
             SdkContext.HOST -> {
                 val hostRoot = resolveHostGoRoot() ?: return
@@ -578,6 +579,7 @@ class SigoProjectService(private val project: Project) :
                     activeContext = SdkContext.HOST
                     project.messageBus.syncPublisher(TOPIC).changed()
                 }
+                GoIntegration.cleanResolveCache(project)
             }
         }
     }
@@ -653,6 +655,7 @@ class SigoProjectService(private val project: Project) :
             SdkContext.HOST -> applyContext(SdkContext.HOST)
         }
         project.messageBus.syncPublisher(TOPIC).changed()
+        GoIntegration.cleanResolveCache(project)
 
         SigoDirectives.getInstance().refresh()
         projectDir?.let { dir -> SigoTargetSchemas.refresh(project, target?.workDir(dir) ?: dir) }

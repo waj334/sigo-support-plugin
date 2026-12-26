@@ -65,6 +65,7 @@
         <lang.parserDefinition language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmParserDefinition"/>
         <lang.syntaxHighlighterFactory language="SigoAsm"
                                        implementationClass="dev.sigo.plugin.asm.SigoAsmSyntaxHighlighterFactory"/>
+        <annotator language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmPreprocessorAnnotator"/>
         <colorSettingsPage implementation="dev.sigo.plugin.asm.SigoAsmColorSettingsPage"/>
         <lang.commenter language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmCommenter"/>
         <lang.braceMatcher language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmPairedBraceMatcher"/>

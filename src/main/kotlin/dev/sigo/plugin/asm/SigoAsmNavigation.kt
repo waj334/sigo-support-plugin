@@ -54,10 +54,14 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
             val refEl = sourceElement.parent as? SigoAsmRefElement
             val poly = refEl?.reference as? com.intellij.psi.PsiPolyVariantReference
             if (poly != null) {
-                val resolved = poly.multiResolve(false).mapNotNull { it.element }
+                // Non-navigatable built-in compiler defines (SIGO_SMP, __thumb2__, ...) are filtered out
+                // here so GotoDeclarationOrUsageHandler2 falls through to PsiReference -> Show Usages.
+                val resolved = poly.multiResolve(false)
+                    .mapNotNull { it.element }
+                    .filterNot { it is SigoAsmBuiltinDefineElement }
                 return resolved.takeIf { it.isNotEmpty() }?.toTypedArray()
             }
-            return resolveInAsmFile(sourceElement, file, project)
+            return resolveInAsmFile(sourceElement, file, project, includeBuiltins = false)
         }
         if (file is GoFile) {
             if (sourceElement is PsiComment) {
@@ -68,7 +72,12 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         return null
     }
 
-    private fun resolveInAsmFile(element: PsiElement, file: SigoAsmFile, project: Project): Array<PsiElement>? {
+    private fun resolveInAsmFile(
+        element: PsiElement,
+        file: SigoAsmFile,
+        project: Project,
+        includeBuiltins: Boolean = false,
+    ): Array<PsiElement>? {
         val type = element.node?.elementType ?: return null
 
         // 1. Inline assembly {{alias}} or $N placeholder -> constraint argument in enclosing asm.Inline(...)
@@ -85,15 +94,15 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
             return arrayOf(target)
         }
 
-        // 3. Symbol reference (label, constant, cross-file asm label, or Go function/var)
-        //    Do not navigate from a constant's own declaration site (`.equ NAME, ...`) so
-        //    Ctrl+Click on the declaration opens Show Usages instead.
+        // 3. Symbol reference (label, constant, preprocessor macro, cross-file asm label, or Go function/var)
+        //    Do not navigate from a constant/macro's own declaration site (`.equ NAME, ...` / `#define NAME ...`)
+        //    so Ctrl+Click on the declaration opens Show Usages instead.
         if (type != SigoAsmTokenTypes.IDENTIFIER) return null
         if (element.parent is SigoAsmConstDefElement) return null
         val symbol = element.text.trim()
         if (symbol.isEmpty()) return null
 
-        val targets = resolveSymbol(symbol, currentAsmFile = file, project = project)
+        val targets = resolveSymbol(symbol, currentAsmFile = file, project = project, includeBuiltins = includeBuiltins)
         return targets.takeIf { it.isNotEmpty() }?.toTypedArray()
     }
 
@@ -195,6 +204,7 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         symbol: String,
         currentAsmFile: SigoAsmFile?,
         project: Project,
+        includeBuiltins: Boolean = false,
     ): List<PsiElement> {
         val results = LinkedHashSet<PsiElement>()
 
@@ -208,11 +218,24 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
             }
         }
 
-        // (b) Cross-file assembly labels in project + SDK
+        // (b) Cross-file assembly labels / #define in project + SDK
         findAssemblyDefinitions(project, symbol, exclude = currentAsmFile).forEach { results += it }
 
         // (c) Go functions & variables exported/linked under `symbol`
         findGoDefinitions(project, symbol).forEach { results += it }
+
+        // (d) Go `//sigo:define NAME [VALUE]` and active `target.yaml` `linkerDefines:`
+        if (SigoAsmDefines.isValidMacroName(symbol)) {
+            SigoAsmDefines.findGoDefineDirectives(project, symbol).forEach { results += it }
+            SigoAsmDefines.findTargetYamlDefineElement(project, symbol)?.let { results += it }
+        }
+
+        // (e) Compiler/toolchain built-in defines (`SIGO_SMP`, `__thumb2__`, `__ARM_FP`, ...)
+        if (results.isEmpty() && includeBuiltins && currentAsmFile != null && SigoAsmDefines.isValidMacroName(symbol)) {
+            SigoAsmDefines.builtinByName(symbol)?.let { builtin ->
+                results += SigoAsmBuiltinDefineElement(currentAsmFile, builtin)
+            }
+        }
 
         return deduplicateTargets(results.toList(), project)
     }
@@ -507,8 +530,12 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
 
         internal fun isNumericBranch(text: String): Boolean = NUMERIC_BRANCH_REGEX.matches(text)
 
-        internal fun resolveAsmLeaf(leaf: PsiElement, file: SigoAsmFile): List<PsiElement> =
-            SHARED.resolveInAsmFile(leaf, file, file.project)?.toList().orEmpty()
+        internal fun resolveAsmLeaf(
+            leaf: PsiElement,
+            file: SigoAsmFile,
+            includeBuiltins: Boolean = true,
+        ): List<PsiElement> =
+            SHARED.resolveInAsmFile(leaf, file, file.project, includeBuiltins)?.toList().orEmpty()
 
         internal fun wordForIndex(symbol: String): String? =
             WORD_SEGMENT_REGEX.findAll(symbol)
@@ -542,16 +569,24 @@ class SigoAsmFindUsagesProvider : FindUsagesProvider {
     override fun canFindUsagesFor(psiElement: PsiElement): Boolean =
         psiElement is SigoAsmLabelElement ||
             psiElement is SigoAsmConstDefElement ||
+            psiElement is SigoAsmBuiltinDefineElement ||
+            (psiElement is SigoAsmRefElement && SigoAsmDefines.builtinByName(psiElement.text) != null) ||
             psiElement.node?.elementType == SigoAsmTokenTypes.LABEL_DEF ||
             psiElement.node?.elementType == SigoAsmTokenTypes.IDENTIFIER
 
     override fun getHelpId(psiElement: PsiElement): String? = null
     override fun getType(element: PsiElement): String = when {
+        element is SigoAsmBuiltinDefineElement -> "macro"
+        element is SigoAsmRefElement && SigoAsmDefines.builtinByName(element.text) != null -> "macro"
         element is SigoAsmLabelElement || element.node?.elementType == SigoAsmTokenTypes.LABEL_DEF -> "label"
-        element is SigoAsmConstDefElement -> "constant"
+        element is SigoAsmConstDefElement -> if (isPreprocessorDefine(element)) "macro" else "constant"
         else -> "symbol"
     }
 
-    override fun getDescriptiveName(element: PsiElement): String = element.text.removeSuffix(":")
-    override fun getNodeText(element: PsiElement, useFullName: Boolean): String = element.text.removeSuffix(":")
+    override fun getDescriptiveName(element: PsiElement): String = when (element) {
+        is SigoAsmBuiltinDefineElement -> element.builtin.name
+        else -> element.text.removeSuffix(":")
+    }
+
+    override fun getNodeText(element: PsiElement, useFullName: Boolean): String = getDescriptiveName(element)
 }

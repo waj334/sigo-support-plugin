@@ -772,6 +772,288 @@ class SigoAsmTest : BasePlatformTestCase() {
         assertFalse("Did not expect RISC-V mret in ARM file: $insnItems", "mret" in insnItems)
     }
 
+    fun testPreprocessorDefinesHoverCtrlHoverUsagesAndBranchDimming() {
+        val svc = dev.sigo.plugin.project.SigoProjectService.getInstance(project)
+        val prevTags = svc.state.appliedTags
+        val prevGoarch = svc.state.appliedGoarch
+        val prevCpu = svc.state.appliedCpu
+        val prevConfig = svc.state.configFile
+
+        val tempDir = FileUtil.createTempDirectory("sigo-asm-defs", null).toPath()
+        val yamlPath = tempDir.resolve("target.yaml")
+        Files.writeString(
+            yamlPath,
+            """
+            cpu: atsamd21g18a
+            linkerDefines:
+              RAM_SIZE: 32768
+            """.trimIndent() + "\n",
+        )
+        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(yamlPath)
+
+        try {
+            svc.state.appliedTags = "baremetal arm thumb cortexm armv6m"
+            svc.state.appliedGoarch = "arm"
+            svc.state.appliedCpu = "atsamd21g18a"
+            svc.state.configFile = yamlPath.toString()
+
+            val boardGo = myFixture.addFileToProject(
+                "board.go",
+                """
+                package board
+
+                // Use external PSRAM for heap allocations.
+                //sigo:define HEAP_REGION PSRAM
+                """.trimIndent(),
+            )
+            myFixture.addFileToProject(
+                "other.S",
+                """
+                .syntax unified
+                #ifdef SIGO_SMP
+                    nop
+                #endif
+                """.trimIndent(),
+            )
+            val asmFile = myFixture.configureByText(
+                "defines.S",
+                """
+                .syntax unified
+                .thumb
+                #define LOCAL_FLAG 1
+
+                #ifdef SIGO_SMP
+                    push {r0, lr}
+                #endif
+
+                #ifdef __thumb2__
+                    pop {r1, lr}
+                #else
+                    pop {r1, r2}
+                #endif
+
+                #if defined(SIGO_NUM_CORES) && SIGO_NUM_CORES >= 2
+                    bl runtime.currentCPUSlot
+                #endif
+
+                #ifdef LOCAL_FLAG
+                    mov r0, #1
+                #endif
+
+                #ifdef HEAP_REGION
+                    nop
+                #endif
+
+                #ifdef RAM_SIZE
+                    nop
+                #endif
+                """.trimIndent(),
+            )
+
+            fun <T> computeInBgtRead(action: () -> T): T =
+                com.intellij.openapi.application.ReadAction.nonBlocking<T> { action() }
+                    .submit(com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService())
+                    .get()
+
+            val asmDoc = SigoAsmDocumentationProvider()
+            val handler = SigoAsmGotoDeclarationHandler()
+
+            // 1. Built-in define SIGO_SMP: Ctrl+Hover underline & tooltip, Show Usages (SU), Hover Doc, and cross-file usages
+            val smpOffset = asmFile.text.indexOf("SIGO_SMP") + 2
+            val smpCtrlData = computeInBgtRead {
+                com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                    .getCtrlMouseData(myFixture.editor, asmFile, smpOffset)
+            }
+            assertNotNull("Expected Ctrl+Hover data on SIGO_SMP", smpCtrlData)
+            assertTrue("Expected underline range on SIGO_SMP", smpCtrlData!!.ranges.isNotEmpty())
+            assertTrue(
+                "Expected inactive status for atsamd21g18a in Ctrl+Hover hint, got: ${smpCtrlData.hintText}",
+                smpCtrlData.hintText?.contains("not defined") == true && smpCtrlData.hintText?.contains("atsamd21g18a") == true,
+            )
+            assertEquals(
+                com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2.GTDUOutcome.SU,
+                com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                    .testGTDUOutcomeInNonBlockingReadAction(myFixture.editor, asmFile, smpOffset),
+            )
+            val smpDocTargets = computeInBgtRead {
+                com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
+                    .getInstance(project).documentationTargets(myFixture.editor, asmFile, smpOffset)
+            }
+            assertTrue("Expected Hover DocumentationTarget for SIGO_SMP", smpDocTargets.isNotEmpty())
+
+            val smpDecl = asmFile.findElementAt(smpOffset)!!.parent
+            val smpHtml = asmDoc.generateDoc(smpDecl, asmFile.findElementAt(smpOffset))
+            assertTrue("Expected Inactive status in SIGO_SMP doc, got: $smpHtml", smpHtml?.contains("Inactive") == true)
+            assertTrue("Expected sigoc compiler source in SIGO_SMP doc, got: $smpHtml", smpHtml?.contains("sigoc compiler") == true)
+
+            val smpUsages = com.intellij.psi.search.searches.ReferencesSearch.search(smpDecl).findAll()
+            val smpUsageFiles = smpUsages.map { it.element.containingFile.name }.toSet()
+            assertEquals(setOf("defines.S", "other.S"), smpUsageFiles)
+
+            // 2. Inactive branch dimming in defines.S for atsamd21g18a (no SMP, no Thumb-2)
+            val highlights = myFixture.doHighlighting()
+            val dimmed = highlights.filter {
+                it.forcedTextAttributesKey == com.intellij.openapi.editor.colors.CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES
+            }
+            val pushOffset = asmFile.text.indexOf("push {r0, lr}")
+            val popThumb2Offset = asmFile.text.indexOf("pop {r1, lr}")
+            val popThumb1Offset = asmFile.text.indexOf("pop {r1, r2}")
+            val localActiveOffset = asmFile.text.indexOf("mov r0, #1")
+            assertTrue("Expected inactive #ifdef SIGO_SMP body to be dimmed", dimmed.any { pushOffset in it.startOffset..it.endOffset })
+            assertTrue("Expected inactive #ifdef __thumb2__ body to be dimmed", dimmed.any { popThumb2Offset in it.startOffset..it.endOffset })
+            assertFalse("Expected active #else body NOT to be dimmed", dimmed.any { popThumb1Offset in it.startOffset..it.endOffset })
+            assertFalse("Expected active #ifdef LOCAL_FLAG body NOT to be dimmed", dimmed.any { localActiveOffset in it.startOffset..it.endOffset })
+
+            // 3. Switching active target tags updates active/inactive define docs immediately
+            svc.state.appliedTags = "baremetal arm thumb thumb2 cortexm armv7em fpu smp"
+            svc.state.appliedCpu = "rp2350"
+            val smpActiveHint = asmDoc.getQuickNavigateInfo(smpDecl, asmFile.findElementAt(smpOffset))
+            assertEquals("#define SIGO_SMP 1 (active for rp2350)", smpActiveHint)
+            val thumb2Offset = asmFile.text.indexOf("__thumb2__") + 2
+            val thumb2Decl = asmFile.findElementAt(thumb2Offset)!!.parent
+            assertEquals(
+                "#define __thumb2__ 1 (active for rp2350)",
+                asmDoc.getQuickNavigateInfo(thumb2Decl, asmFile.findElementAt(thumb2Offset)),
+            )
+
+            // 4. Go `//sigo:define HEAP_REGION PSRAM`: Go-to-Declaration, Hover Doc, Quick Nav, and Find Usages
+            val heapOffset = asmFile.text.indexOf("HEAP_REGION") + 2
+            val heapTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(heapOffset)!!, heapOffset, myFixture.editor)?.toList().orEmpty()
+            assertTrue(
+                "Expected //sigo:define comment target, got: ${heapTargets.map { it.text }}",
+                heapTargets.any { it is com.intellij.psi.PsiComment && it.containingFile.name == "board.go" },
+            )
+            val heapComment = heapTargets.first { it is com.intellij.psi.PsiComment }
+            val heapQuick = asmDoc.getQuickNavigateInfo(heapComment, asmFile.findElementAt(heapOffset))
+            assertTrue("Expected '#define HEAP_REGION PSRAM' in quick nav, got: $heapQuick", heapQuick?.contains("#define HEAP_REGION PSRAM") == true)
+            val heapHtml = asmDoc.generateDoc(heapComment, asmFile.findElementAt(heapOffset))
+            assertTrue("Expected leading doc comment in HEAP_REGION doc, got: $heapHtml", heapHtml?.contains("external PSRAM") == true)
+            val heapUsages = com.intellij.psi.search.searches.ReferencesSearch.search(heapComment).findAll()
+            assertTrue(
+                "Expected defines.S usage of //sigo:define HEAP_REGION, got: ${heapUsages.map { it.element.text }}",
+                heapUsages.any { it.element.containingFile.name == "defines.S" && it.element.text == "HEAP_REGION" },
+            )
+
+            // 5. `target.yaml` `linkerDefines: RAM_SIZE: 32768`: Go-to-Declaration and Hover Doc
+            val ramOffset = asmFile.text.indexOf("RAM_SIZE") + 2
+            val ramTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(ramOffset)!!, ramOffset, myFixture.editor)?.toList().orEmpty()
+            assertTrue(
+                "Expected target.yaml target for RAM_SIZE, got: ${ramTargets.map { it.containingFile?.name }}",
+                ramTargets.any { it.containingFile?.name == "target.yaml" },
+            )
+            val ramHtml = asmDoc.generateDoc(ramTargets.first(), asmFile.findElementAt(ramOffset))
+            assertTrue("Expected '#define RAM_SIZE 32768' in RAM_SIZE doc, got: $ramHtml", ramHtml?.contains("#define RAM_SIZE 32768") == true)
+
+            // 6. Same-file `#define LOCAL_FLAG 1`: Go-to-Declaration from #ifdef, Show Usages on #define
+            val localUseOffset = asmFile.text.lastIndexOf("LOCAL_FLAG") + 2
+            val localDefOffset = asmFile.text.indexOf("LOCAL_FLAG") + 2
+            val localTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(localUseOffset)!!, localUseOffset, myFixture.editor)?.toList().orEmpty()
+            assertTrue("Expected LOCAL_FLAG #define target", localTargets.any { it.text == "LOCAL_FLAG" && it.textOffset < localUseOffset })
+            assertEquals(
+                com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2.GTDUOutcome.SU,
+                com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                    .testGTDUOutcomeInNonBlockingReadAction(myFixture.editor, asmFile, localDefOffset),
+            )
+
+            // 7. Preprocessor directive hover doc (`#ifdef`)
+            val ifdefLeaf = asmFile.findElementAt(asmFile.text.indexOf("#ifdef"))!!
+            val ifdefHtml = asmDoc.generateDoc(ifdefLeaf, ifdefLeaf)
+            assertTrue("Expected #ifdef documentation, got: $ifdefHtml", ifdefHtml?.contains("defined") == true)
+
+            // 8. Pure `#if` expression evaluator edge cases (#elif, #undef, comparisons, hex, !defined)
+            val evalText = """
+                #define VER 0x10
+                #if defined(VER) && VER >= 16
+                branch_active_1
+                #elif VER == 8
+                branch_inactive_1
+                #else
+                branch_inactive_2
+                #endif
+                #undef VER
+                #ifndef VER
+                branch_active_2
+                #endif
+            """.trimIndent()
+            val evalInactive = dev.sigo.plugin.asm.SigoAsmDefines.findInactiveRanges(evalText, emptyMap())
+            assertFalse(evalInactive.any { evalText.indexOf("branch_active_1") in it.startOffset..it.endOffset })
+            assertTrue(evalInactive.any { evalText.indexOf("branch_inactive_1") in it.startOffset..it.endOffset })
+            assertTrue(evalInactive.any { evalText.indexOf("branch_inactive_2") in it.startOffset..it.endOffset })
+            assertFalse(evalInactive.any { evalText.indexOf("branch_active_2") in it.startOffset..it.endOffset })
+        } finally {
+            svc.state.appliedTags = prevTags
+            svc.state.appliedGoarch = prevGoarch
+            svc.state.appliedCpu = prevCpu
+            svc.state.configFile = prevConfig
+            FileUtil.delete(tempDir)
+        }
+    }
+
+    fun testPreprocessorDefineCompletion() {
+        val svc = dev.sigo.plugin.project.SigoProjectService.getInstance(project)
+        val prevTags = svc.state.appliedTags
+        val prevGoarch = svc.state.appliedGoarch
+        try {
+            svc.state.appliedTags = "baremetal arm thumb thumb2 cortexm smp"
+            svc.state.appliedGoarch = "arm"
+
+            myFixture.addFileToProject(
+                "mem.go",
+                """
+                package board
+                //sigo:define HEAP_REGION PSRAM
+                """.trimIndent(),
+            )
+
+            // 1. `#ifdef <caret>` suggests same-file #define, //sigo:define, and ARM/SiGo builtins (no RISC-V/registers/instructions)
+            myFixture.configureByText(
+                "complete_ifdef.S",
+                """
+                .syntax unified
+                .thumb
+                #define MY_LOCAL_DEF 1
+                #ifdef <caret>
+                """.trimIndent(),
+            )
+            val ifdefItems = myFixture.completeBasic()?.map { it.lookupString }.orEmpty()
+            assertTrue("Expected MY_LOCAL_DEF in $ifdefItems", "MY_LOCAL_DEF" in ifdefItems)
+            assertTrue("Expected HEAP_REGION in $ifdefItems", "HEAP_REGION" in ifdefItems)
+            assertTrue("Expected SIGO_SMP in $ifdefItems", "SIGO_SMP" in ifdefItems)
+            assertTrue("Expected __thumb2__ in $ifdefItems", "__thumb2__" in ifdefItems)
+            assertFalse("Did not expect __riscv in ARM file: $ifdefItems", "__riscv" in ifdefItems)
+            assertFalse("Did not expect r0 register in #ifdef completion: $ifdefItems", "r0" in ifdefItems)
+
+            // 2. `#if defined(SIGO_<caret>)` completes matching SIGO_* built-ins
+            myFixture.configureByText(
+                "complete_defined.S",
+                """
+                .syntax unified
+                .thumb
+                #if defined(SIGO_<caret>)
+                """.trimIndent(),
+            )
+            val defItems = myFixture.completeBasic()?.map { it.lookupString }.orEmpty()
+            assertTrue("Expected SIGO_SMP in $defItems", "SIGO_SMP" in defItems)
+            assertTrue("Expected SIGO_NUM_CORES in $defItems", "SIGO_NUM_CORES" in defItems)
+
+            // 3. `#if <caret>` also offers `defined` operator
+            myFixture.configureByText(
+                "complete_if.S",
+                """
+                .syntax unified
+                .thumb
+                #if <caret>
+                """.trimIndent(),
+            )
+            val ifItems = myFixture.completeBasic()?.map { it.lookupString }.orEmpty()
+            assertTrue("Expected defined operator in $ifItems", "defined" in ifItems)
+            assertTrue("Expected SIGO_SMP in $ifItems", "SIGO_SMP" in ifItems)
+        } finally {
+            svc.state.appliedTags = prevTags
+            svc.state.appliedGoarch = prevGoarch
+        }
+    }
+
     private fun tokenize(text: String): List<Pair<IElementType, String>> {
         val lexer = SigoAsmLexer()
         lexer.start(text)

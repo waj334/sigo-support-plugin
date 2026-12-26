@@ -36,6 +36,7 @@ class SigoAsmPairedBraceMatcher : PairedBraceMatcher {
  * Triggers automatic code-completion popups inside [SigoAsmFile] when typing:
  * - `.` after a Go package name (`bl runtime.`) or for directives / `.L` local labels
  * - `#` for ARM immediate constants (`ldr r3, [r1, #`) or line-start preprocessor directives
+ * - ` ` after `#ifdef` / `#ifndef` / `#if` / `#elif` / `#undef` or `(` after `defined`
  * - `{{` inside `asm.Inline(...)` templates
  */
 class SigoAsmTypedHandler : TypedHandlerDelegate() {
@@ -45,14 +46,28 @@ class SigoAsmTypedHandler : TypedHandlerDelegate() {
             AutoPopupController.getInstance(project).scheduleAutoPopup(editor)
             return Result.STOP
         }
-        if (charTyped == '{') {
-            val offset = editor.caretModel.offset
-            val text = editor.document.charsSequence
-            if (offset >= 1 && text[offset - 1] == '{') {
+        val offset = editor.caretModel.offset
+        val text = editor.document.charsSequence
+        if (charTyped == '{' && offset >= 1 && text[offset - 1] == '{') {
+            AutoPopupController.getInstance(project).scheduleAutoPopup(editor)
+            return Result.STOP
+        }
+        if (charTyped == ' ' || charTyped == '(') {
+            var lineStart = offset - 1
+            while (lineStart >= 0 && text[lineStart] != '\n') lineStart--
+            val linePrefix = text.subSequence(lineStart + 1, offset)
+            val trigger = (charTyped == ' ' && PREPROC_SPACE_REGEX.matches(linePrefix)) ||
+                (charTyped == '(' && PREPROC_DEFINED_PAREN_REGEX.containsMatchIn(linePrefix))
+            if (trigger) {
                 AutoPopupController.getInstance(project).scheduleAutoPopup(editor)
                 return Result.STOP
             }
         }
         return Result.CONTINUE
+    }
+
+    companion object {
+        private val PREPROC_SPACE_REGEX = Regex("""^\s*#\s*(ifdef|ifndef|if|elif|undef)$""")
+        private val PREPROC_DEFINED_PAREN_REGEX = Regex("""^\s*#\s*(if|elif)\b.*\bdefined$""")
     }
 }

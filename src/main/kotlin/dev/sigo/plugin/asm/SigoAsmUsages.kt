@@ -43,7 +43,12 @@ import java.nio.file.Path
 class SigoAsmUseScopeEnlarger : UseScopeEnlarger() {
     override fun getAdditionalUseScope(element: PsiElement): SearchScope? {
         val project = element.project
-        if (isTopLevelGoDecl(element)) {
+        if (isTopLevelGoDecl(element) ||
+            element is SigoAsmBuiltinDefineElement ||
+            (element is SigoAsmRefElement && SigoAsmDefines.builtinByName(element.text) != null) ||
+            (element is PsiComment && SigoAsmDefines.extractGoDefine(element) != null) ||
+            SigoAsmDefines.extractTargetYamlDefine(element) != null
+        ) {
             return GlobalSearchScope.getScopeRestrictedByFileTypes(
                 GlobalSearchScope.allScope(project),
                 SigoAsmFileType,
@@ -86,6 +91,33 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
             for (symbol in symbols) {
                 if (!findAsmSymbolUsages(project, symbol, target, scope, seen, consumer)) return
             }
+            return
+        }
+
+        // 1b. Compiler/toolchain built-in define (`SIGO_SMP`, `__thumb2__`, ...) -> usages in `.S` / `.s` files
+        if (target is SigoAsmBuiltinDefineElement) {
+            val seen = HashSet<Pair<Path?, Int>>()
+            findAsmSymbolUsages(project, target.builtin.name, target, scope, seen, consumer)
+            return
+        }
+        if (target is SigoAsmRefElement && SigoAsmDefines.builtinByName(target.text) != null) {
+            val seen = HashSet<Pair<Path?, Int>>()
+            findAsmSymbolUsages(project, target.text, target, scope, seen, consumer)
+            return
+        }
+
+        // 1c. Go `//sigo:define NAME [VALUE]` or `target.yaml` `linkerDefines:` -> usages in `.S` / `.s` files
+        if (target is PsiComment) {
+            val goDef = SigoAsmDefines.extractGoDefine(target)
+            if (goDef != null) {
+                val seen = HashSet<Pair<Path?, Int>>()
+                findAsmSymbolUsages(project, goDef.first, target, scope, seen, consumer)
+                return
+            }
+        }
+        SigoAsmDefines.extractTargetYamlDefine(target)?.let { (macroName, _) ->
+            val seen = HashSet<Pair<Path?, Int>>()
+            findAsmSymbolUsages(project, macroName, target, scope, seen, consumer)
             return
         }
 
@@ -288,11 +320,15 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
     }
 }
 
-/** Enables Find Usages (`Alt+F7`) directly on assembly labels and `.equ`/`#define` constants. */
+/** Enables Find Usages (`Alt+F7`) directly on assembly labels, `.equ`/`#define` constants, built-in defines, and `//sigo:define` comments. */
 class SigoAsmFindUsagesHandlerFactory : FindUsagesHandlerFactory() {
     override fun canFindUsages(element: PsiElement): Boolean {
+        if (element is SigoAsmBuiltinDefineElement) return true
+        if (element is PsiComment && SigoAsmDefines.extractGoDefine(element) != null) return true
+        if (SigoAsmDefines.extractTargetYamlDefine(element) != null) return true
         if (element.containingFile !is SigoAsmFile) return false
         if (element is SigoAsmLabelElement || element is SigoAsmConstDefElement) return true
+        if (element is SigoAsmRefElement && SigoAsmDefines.builtinByName(element.text) != null) return true
         val leaf = if (element is SigoAsmRefElement) element.firstChild ?: element else element
         val type = leaf.node?.elementType ?: return false
         return type == SigoAsmTokenTypes.LABEL_DEF ||
@@ -402,6 +438,27 @@ internal fun isAsmConstantDefinition(element: PsiElement): Boolean {
     SigoAsmGotoDeclarationHandler.collectLeaves(file, leaves)
     val idx = leaves.indexOfFirst { it === element }
     return idx > 0 && isConstantDefAt(leaves, idx)
+}
+
+internal fun isPreprocessorDefine(element: PsiElement): Boolean {
+    val leaf = if (element is SigoAsmConstDefElement) element.firstChild ?: element else element
+    val file = leaf.containingFile as? SigoAsmFile ?: return false
+    val leaves = mutableListOf<PsiElement>()
+    SigoAsmGotoDeclarationHandler.collectLeaves(file, leaves)
+    val idx = leaves.indexOfFirst { it === leaf }
+    if (idx <= 0) return false
+    var i = idx - 1
+    while (i >= 0) {
+        val prev = leaves[i]
+        val type = prev.node?.elementType
+        if (type == SigoAsmTokenTypes.WHITE_SPACE) {
+            if (prev.text.contains('\n')) return false
+            i--
+            continue
+        }
+        return type == SigoAsmTokenTypes.PREPROCESSOR && prev.text.trimStart('#', ' ', '\t') == "define"
+    }
+    return false
 }
 
 private fun isConstantDefAt(leaves: List<PsiElement>, idx: Int): Boolean {

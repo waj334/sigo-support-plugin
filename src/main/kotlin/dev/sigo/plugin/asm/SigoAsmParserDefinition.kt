@@ -14,6 +14,7 @@ import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.FileViewProvider
+import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiElementResolveResult
 import com.intellij.psi.PsiFile
@@ -92,8 +93,43 @@ class SigoAsmConstDefElement(node: ASTNode) : ASTWrapperPsiElement(node), PsiNam
  * target (`1f`/`2b`), or `asm.Inline` template placeholder (`{{alias}}`/`$0`)
  * so IntelliJ natively provides Ctrl+Hover hyperlink underlining, hover/Quick
  * Documentation, and reference resolution.
+ *
+ * Also implements [PsiNameIdentifierOwner] conditionally for compiler/toolchain
+ * built-in preprocessor defines (`SIGO_SMP`, `__thumb2__`, `__ARM_FP`, ...) so
+ * that when no user `#define`/`//sigo:define`/`target.yaml` override exists,
+ * IntelliJ treats the built-in macro as a non-navigatable symbol declaration:
+ * `Ctrl+Hover` underlines it with its active/inactive status tooltip and
+ * `Ctrl+Click` / `Alt+F7` opens Show Usages across `.S`/`.s` files.
  */
-class SigoAsmRefElement(node: ASTNode) : ASTWrapperPsiElement(node) {
+class SigoAsmRefElement(node: ASTNode) : ASTWrapperPsiElement(node), PsiNameIdentifierOwner {
+    override fun getNameIdentifier(): PsiElement? {
+        val leaf = firstChild ?: return null
+        if (leaf.node?.elementType != SigoAsmTokenTypes.IDENTIFIER) return null
+        return if (SigoAsmDefines.builtinByName(leaf.text) != null) leaf else null
+    }
+
+    override fun getName(): String? = nameIdentifier?.text
+
+    override fun setName(name: String): PsiElement = this
+
+    override fun getTextOffset(): Int = firstChild?.textOffset ?: super.getTextOffset()
+
+    override fun getUseScope(): SearchScope =
+        if (nameIdentifier != null) {
+            GlobalSearchScope.getScopeRestrictedByFileTypes(GlobalSearchScope.allScope(project), SigoAsmFileType)
+        } else {
+            super.getUseScope()
+        }
+
+    override fun getPresentation(): ItemPresentation? {
+        val builtin = nameIdentifier?.let { SigoAsmDefines.builtinByName(it.text) } ?: return null
+        return object : ItemPresentation {
+            override fun getPresentableText(): String = builtin.name
+            override fun getLocationString(): String = builtin.source
+            override fun getIcon(unused: Boolean): Icon = SigoIcons.SIGO
+        }
+    }
+
     override fun getReference(): PsiReference? {
         firstChild ?: return null
         return SigoAsmElementReference(this)
@@ -125,6 +161,13 @@ private class SigoAsmElementReference(
         if (element is SigoAsmConstDefElement && myElement.text != element.name) {
             return false
         }
+        if (element is SigoAsmBuiltinDefineElement && myElement.text != element.builtin.name) {
+            return false
+        }
+        if (element is PsiComment) {
+            val goDef = SigoAsmDefines.extractGoDefine(element)
+            if (goDef != null && myElement.text != goDef.first) return false
+        }
         return super.isReferenceTo(element)
     }
 
@@ -134,7 +177,7 @@ private class SigoAsmElementReference(
         private val RESOLVER = ResolveCache.PolyVariantResolver<SigoAsmElementReference> { ref, _ ->
             val asmFile = ref.myElement.containingFile as? SigoAsmFile ?: return@PolyVariantResolver ResolveResult.EMPTY_ARRAY
             val leaf = ref.myElement.firstChild ?: return@PolyVariantResolver ResolveResult.EMPTY_ARRAY
-            val targets = SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile)
+            val targets = SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile, includeBuiltins = false)
             if (targets.isEmpty()) ResolveResult.EMPTY_ARRAY
             else Array(targets.size) { i -> PsiElementResolveResult(targets[i]) }
         }

@@ -128,11 +128,24 @@ class SigoAsmCompletionContributor : CompletionContributor() {
                 return
             }
 
+            // 3b. Preprocessor condition / undef line: `#ifdef <caret>`, `#ifndef <caret>`, `#if defined(<caret>)`, `#elif <caret>`, `#undef <caret>`
+            val preprocCondMatch = PREPROC_CONDITION_REGEX.matchEntire(linePrefix)
+            if (preprocCondMatch != null) {
+                val kw = preprocCondMatch.groupValues[1].lowercase()
+                val rest = preprocCondMatch.groupValues[2]
+                val identPrefix = TRAILING_IDENT_REGEX.find(rest)?.value.orEmpty()
+                val condResult = result.withPrefixMatcher(identPrefix)
+                val arch = detectArch(asmFile, asmFile, project)
+                addPreprocessorDefines(asmFile, project, arch, kw, rest, condResult)
+                return
+            }
+
             // 4. ARM immediate `#<caret>` constant completion mid-line: `ldr r3, [r1, #CPU_<caret>]`
             val immMatch = IMMEDIATE_CONST_REGEX.find(linePrefix)
             if (immMatch != null) {
                 val immResult = result.withPrefixMatcher(immMatch.groupValues[1])
                 addSameFileConstants(asmFile, immResult, priority = 100.0)
+                addProjectDefines(project, immResult, seen = HashSet(), priority = 90.0)
                 return
             }
 
@@ -166,6 +179,7 @@ class SigoAsmCompletionContributor : CompletionContributor() {
                 }
             } else {
                 addSameFileConstants(asmFile, result, priority = 95.0)
+                addProjectDefines(project, result, seen = HashSet(), priority = 88.0)
                 addSameFileLabels(asmFile, result, onlyLocal = false, priority = 90.0)
                 addPackagePrefixes(asmFile, result, priority = 80.0)
                 addSiblingAsmLabels(asmFile, result, priority = 70.0)
@@ -349,6 +363,106 @@ class SigoAsmCompletionContributor : CompletionContributor() {
             }
         }
 
+        private fun addPreprocessorDefines(
+            file: SigoAsmFile,
+            project: Project,
+            arch: Arch,
+            keyword: String,
+            rest: String,
+            result: CompletionResultSet,
+        ) {
+            val seen = HashSet<String>()
+            val svc = SigoProjectService.getInstance(project)
+            val activeDefines = SigoAsmDefines.activeTargetDefines(project)
+            val hasTarget = activeDefines.isNotEmpty() || svc.appliedTags.isNotEmpty()
+
+            // 1. Same-file `#define` macros
+            val text = file.text
+            val leaves = mutableListOf<PsiElement>()
+            SigoAsmGotoDeclarationHandler.collectLeaves(file, leaves)
+            for (leaf in leaves) {
+                val constDef = leaf.parent as? SigoAsmConstDefElement ?: continue
+                if (!isPreprocessorDefine(constDef)) continue
+                val name = leaf.text
+                if (name.isEmpty() || !seen.add(name)) continue
+                val valueHint = extractConstantValueHint(text, leaf.textOffset)
+                val item = LookupElementBuilder.create(constDef, name)
+                    .withIcon(AllIcons.Nodes.Constant)
+                    .withTypeText(valueHint ?: "#define (${file.name})", true)
+                    .bold()
+                result.addElement(PrioritizedLookupElement.withPriority(item, 110.0))
+            }
+
+            // 2. Project `//sigo:define` and active `target.yaml` `linkerDefines`
+            addProjectDefines(project, result, seen, priority = 105.0)
+
+            // 3. Compiler & toolchain built-in defines filtered by architecture
+            val archKey = when (arch) {
+                Arch.ARM -> "arm"
+                Arch.RISCV -> "riscv"
+                Arch.XTENSA -> "xtensa"
+                Arch.ALL -> null
+            }
+            for (builtin in SigoAsmDefines.BUILTINS) {
+                if (builtin.arch != null && archKey != null && builtin.arch != archKey) continue
+                if (!seen.add(builtin.name)) continue
+                val activeVal = activeDefines[builtin.name]
+                val typeText = when {
+                    activeVal != null -> "= $activeVal (active)"
+                    hasTarget -> "inactive (${builtin.source})"
+                    else -> builtin.source
+                }
+                var builder = LookupElementBuilder.create(SigoAsmBuiltinDefineElement(file, builtin), builtin.name)
+                    .withIcon(AllIcons.Nodes.Constant)
+                    .withTypeText(typeText, true)
+                if (activeVal != null) builder = builder.bold()
+                val priority = if (activeVal != null) 100.0 else 90.0
+                result.addElement(PrioritizedLookupElement.withPriority(builder, priority))
+            }
+
+            // 4. `defined(...)` operator in `#if` / `#elif` when not already inside `defined(`
+            val insideDefined = INSIDE_DEFINED_REGEX.containsMatchIn(rest)
+            if ((keyword == "if" || keyword == "elif") && !insideDefined) {
+                val definedItem = LookupElementBuilder.create("defined")
+                    .withPresentableText("defined(...)")
+                    .withTypeText("preprocessor operator", true)
+                    .withInsertHandler(DEFINED_INSERT_HANDLER)
+                result.addElement(PrioritizedLookupElement.withPriority(definedItem, 85.0))
+            }
+        }
+
+        private fun addProjectDefines(
+            project: Project,
+            result: CompletionResultSet,
+            seen: MutableSet<String>,
+            priority: Double,
+        ) {
+            val svc = SigoProjectService.getInstance(project)
+            for ((name, value) in SigoAsmDefines.activeTargetYamlDefines(svc)) {
+                if (!seen.add(name)) continue
+                val hint = if (value.isNotEmpty()) "= $value (target.yaml)" else "target.yaml"
+                val item = LookupElementBuilder.create(name)
+                    .withIcon(AllIcons.Nodes.Constant)
+                    .withTypeText(hint, true)
+                    .bold()
+                result.addElement(PrioritizedLookupElement.withPriority(item, priority))
+            }
+            for (def in SigoAsmDefines.findAllGoDefines(project)) {
+                if (!seen.add(def.name)) continue
+                val hint = if (def.value.isNotEmpty()) "= ${def.value} (${def.sourceLabel})" else "//sigo:define (${def.sourceLabel})"
+                val builder = if (def.element != null) {
+                    LookupElementBuilder.create(def.element, def.name)
+                } else {
+                    LookupElementBuilder.create(def.name)
+                }
+                val item = builder
+                    .withIcon(AllIcons.Nodes.Constant)
+                    .withTypeText(hint, true)
+                    .bold()
+                result.addElement(PrioritizedLookupElement.withPriority(item, priority))
+            }
+        }
+
         private fun addSameFileConstants(
             file: SigoAsmFile,
             result: CompletionResultSet,
@@ -521,10 +635,24 @@ class SigoAsmCompletionContributor : CompletionContributor() {
         private val DOTTED_SYMBOL_REGEX = Regex("""(?:^|[\s,=+\-*/()\[\]{}])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$""")
         private val DOT_TOKEN_REGEX = Regex("""(?:^|[\s,=+\-*/()\[\]{}])(\.[A-Za-z0-9_]*)$""")
         private val PREPROCESSOR_LINE_REGEX = Regex("""^\s*(#[A-Za-z]*)$""")
+        private val PREPROC_CONDITION_REGEX = Regex("""^\s*#\s*(ifdef|ifndef|if|elif|undef)\s+(.*)$""")
+        private val TRAILING_IDENT_REGEX = Regex("""[A-Za-z0-9_]*$""")
+        private val INSIDE_DEFINED_REGEX = Regex("""\bdefined\s*\(\s*[A-Za-z0-9_]*$""")
         private val IMMEDIATE_CONST_REGEX = Regex("""[\s,\[+\-]#([A-Za-z0-9_]*)$""")
         private val FILE_PKG_PREFIX_REGEX = Regex("""\b([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*""")
 
         private val AUTO_POPUP_AFTER_INSERT = InsertHandler<LookupElement> { ctx, _ ->
+            AutoPopupController.getInstance(ctx.project).scheduleAutoPopup(ctx.editor)
+        }
+
+        private val DEFINED_INSERT_HANDLER = InsertHandler<LookupElement> { ctx, _ ->
+            val doc = ctx.document
+            val tail = ctx.tailOffset
+            val hasParen = tail < doc.textLength && doc.charsSequence[tail] == '('
+            if (!hasParen) {
+                doc.insertString(tail, "()")
+            }
+            ctx.editor.caretModel.moveToOffset(tail + 1)
             AutoPopupController.getInstance(ctx.project).scheduleAutoPopup(ctx.editor)
         }
 

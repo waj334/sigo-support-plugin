@@ -8,10 +8,12 @@ import com.intellij.lang.documentation.DocumentationMarkup
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.util.text.StringUtil
+import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
+import dev.sigo.plugin.project.SigoProjectService
 
 /**
  * Provides hover documentation, Quick Documentation (`Ctrl+Q`), and
@@ -44,11 +46,24 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
                 contextElement.parent
             type == SigoAsmTokenTypes.DIRECTIVE && contextElement.text.lowercase() in DIRECTIVE_DOCS ->
                 contextElement
-            contextElement.parent is SigoAsmRefElement ->
+            type == SigoAsmTokenTypes.PREPROCESSOR && normalizePreprocKey(contextElement.text) in PREPROCESSOR_DOCS ->
+                contextElement
+            contextElement.parent is SigoAsmRefElement -> {
                 // Resolve via the cached SigoAsmElementReference so hover/Quick Doc gets the actual
-                // GoFunctionDeclaration / GoVarDefinition / SigoAsmLabelElement / SigoAsmConstDefElement
-                // instead of DocumentationTargetFinder stopping on PsiPolyVariantReference.element.
-                resolveRef(contextElement.parent as SigoAsmRefElement)
+                // GoFunctionDeclaration / GoVarDefinition / SigoAsmBuiltinDefineElement /
+                // SigoAsmLabelElement / SigoAsmConstDefElement instead of stopping on PsiPolyVariantReference.element.
+                // Keep SigoAsmRefElement for `//sigo:define` and `target.yaml` targets so SigoAsmDocumentationProvider
+                // formats them directly rather than delegating to generic Go/YAML providers.
+                val refEl = contextElement.parent as SigoAsmRefElement
+                val resolved = resolveRef(refEl)
+                when {
+                    resolved == null ->
+                        if (SigoAsmDefines.builtinByName(refEl.text) != null) refEl else null
+                    resolved is PsiComment && SigoAsmDefines.extractGoDefine(resolved) != null -> refEl
+                    SigoAsmDefines.extractTargetYamlDefine(resolved) != null -> refEl
+                    else -> resolved
+                }
+            }
             else -> null
         }
     }
@@ -59,16 +74,24 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
     override fun getQuickNavigateInfo(element: PsiElement?, originalElement: PsiElement?): String? {
         if (element == null) return null
 
-        // If a caller passed the SigoAsmRefElement itself, resolve and delegate.
+        // If a caller passed the SigoAsmRefElement itself, resolve and delegate (or format built-in define).
         if (element is SigoAsmRefElement) {
-            val resolved = resolveRef(element) ?: return null
+            val resolved = resolveRef(element)
+            if (resolved == null) {
+                val builtin = SigoAsmDefines.builtinByName(element.text) ?: return null
+                return formatBuiltinQuickNavigateInfo(element.project, builtin)
+            }
             val orig = originalElement ?: element
+            formatDefineQuickNavigateInfo(resolved)?.let { return it }
             for (provider in LanguageDocumentation.INSTANCE.allForLanguage(resolved.language)) {
                 if (provider === this) continue
                 provider.getQuickNavigateInfo(resolved, orig)?.let { return it }
             }
             return getQuickNavigateInfo(resolved, orig)
         }
+
+        // Compiler/toolchain built-in define, Go `//sigo:define`, or `target.yaml` `linkerDefines`
+        formatDefineQuickNavigateInfo(element)?.let { return it }
 
         // Inline asm `{{alias}}` / `$N` placeholder resolved to a Go constraint argument
         inlinePlaceholderSummary(element, originalElement)?.let { return it.first }
@@ -94,16 +117,24 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
     override fun generateDoc(element: PsiElement?, originalElement: PsiElement?): String? {
         if (element == null) return null
 
-        // If a caller passed the SigoAsmRefElement itself, resolve and delegate to the target's provider.
+        // If a caller passed the SigoAsmRefElement itself, resolve and delegate (or format built-in define).
         if (element is SigoAsmRefElement) {
-            val resolved = resolveRef(element) ?: return null
+            val resolved = resolveRef(element)
+            if (resolved == null) {
+                val builtin = SigoAsmDefines.builtinByName(element.text) ?: return null
+                return formatBuiltinDoc(element.project, builtin)
+            }
             val orig = originalElement ?: element
+            formatDefineDoc(resolved)?.let { return it }
             for (provider in LanguageDocumentation.INSTANCE.allForLanguage(resolved.language)) {
                 if (provider === this) continue
                 provider.generateDoc(resolved, orig)?.let { return it }
             }
             return generateDoc(resolved, orig)
         }
+
+        // 0. Compiler/toolchain built-in define, Go `//sigo:define`, or `target.yaml` `linkerDefines`
+        formatDefineDoc(element)?.let { return it }
 
         // 1. Inline asm placeholder (`{{alias}}` or `$N`)
         inlinePlaceholderSummary(element, originalElement)?.let { (_, html) -> return html }
@@ -112,11 +143,16 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
         val leaf = unwrapLeaf(element)
         val type = leaf.node?.elementType ?: return null
 
-        // 2. Assembly directive (`.global`, `.equ`, `.thumb_func`, `.cfi_startproc`, ...)
+        // 2. Assembly directive (`.global`, `.equ`, `.thumb_func`, `.cfi_startproc`, ...) or preprocessor directive (`#ifdef`, `#define`, ...)
         if (type == SigoAsmTokenTypes.DIRECTIVE) {
             val key = leaf.text.lowercase()
             val doc = DIRECTIVE_DOCS[key] ?: return null
             return formatDirectiveDoc(leaf.text, doc)
+        }
+        if (type == SigoAsmTokenTypes.PREPROCESSOR) {
+            val key = normalizePreprocKey(leaf.text)
+            val doc = PREPROCESSOR_DOCS[key] ?: return null
+            return formatDirectiveDoc(leaf.text.trim(), doc)
         }
 
         // 3. Assembly label definition (`PendSvHandler:`, `.Lrestore:`, `1:`)
@@ -139,8 +175,135 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
         }
         val asmFile = refElement.containingFile as? SigoAsmFile ?: return null
         val leaf = refElement.firstChild ?: return null
-        return SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile).firstOrNull()
+        return SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile, includeBuiltins = true).firstOrNull()
     }
+
+    private fun formatBuiltinQuickNavigateInfo(project: com.intellij.openapi.project.Project, builtin: BuiltinDefine): String {
+        val svc = SigoProjectService.getInstance(project)
+        val activeDefines = SigoAsmDefines.activeTargetDefines(project)
+        val activeVal = activeDefines[builtin.name]
+        val cpu = svc.activeCpu
+        val hasTarget = activeDefines.isNotEmpty() || svc.appliedTags.isNotEmpty()
+        return when {
+            activeVal != null ->
+                "#define ${builtin.name} $activeVal${cpu?.let { " (active for $it)" } ?: " (active)"}"
+            hasTarget ->
+                "${builtin.name} — not defined${cpu?.let { " for $it" } ?: ""} (${builtin.source})"
+            else ->
+                "${builtin.name} (${builtin.source})"
+        }
+    }
+
+    private fun formatBuiltinDoc(project: com.intellij.openapi.project.Project, builtin: BuiltinDefine): String {
+        val esc = StringUtil::escapeXmlEntities
+        val svc = SigoProjectService.getInstance(project)
+        val activeDefines = SigoAsmDefines.activeTargetDefines(project)
+        val activeVal = activeDefines[builtin.name]
+        val cpu = svc.activeCpu
+        val hasTarget = activeDefines.isNotEmpty() || svc.appliedTags.isNotEmpty()
+        return buildString {
+            append(DocumentationMarkup.DEFINITION_START)
+            if (activeVal != null) {
+                append("#define ").append(esc(builtin.name)).append(" ").append(esc(activeVal))
+            } else {
+                append(esc(builtin.name)).append(" (undefined)")
+            }
+            append(DocumentationMarkup.DEFINITION_END)
+            append(DocumentationMarkup.CONTENT_START)
+            append(esc(builtin.description))
+            append(DocumentationMarkup.CONTENT_END)
+            append(DocumentationMarkup.SECTIONS_START)
+            when {
+                activeVal != null -> section(
+                    "Status",
+                    "Active${cpu?.let { " for $it" } ?: ""} (= $activeVal)",
+                )
+                hasTarget -> section(
+                    "Status",
+                    "Inactive — not defined${cpu?.let { " for $it" } ?: ""}",
+                )
+            }
+            section("Source", builtin.source)
+            append(DocumentationMarkup.SECTIONS_END)
+        }
+    }
+
+    private fun formatDefineQuickNavigateInfo(element: PsiElement): String? {
+        if (element is SigoAsmBuiltinDefineElement) {
+            return formatBuiltinQuickNavigateInfo(element.project, element.builtin)
+        }
+        if (element is PsiComment) {
+            val (name, value) = SigoAsmDefines.extractGoDefine(element) ?: return null
+            val loc = element.containingFile?.let { fileLineLabel(it, element.textOffset) }.orEmpty()
+            val defText = if (value.isNotEmpty()) "#define $name $value" else "#define $name"
+            return if (loc.isNotEmpty()) "$defText ($loc)" else defText
+        }
+        SigoAsmDefines.extractTargetYamlDefine(element)?.let { (name, value) ->
+            val loc = element.containingFile?.let { fileLineLabel(it, element.textOffset) }.orEmpty()
+            val defText = if (value.isNotEmpty()) "#define $name $value" else "#define $name"
+            return if (loc.isNotEmpty()) "$defText ($loc)" else defText
+        }
+        return null
+    }
+
+    private fun formatDefineDoc(element: PsiElement): String? {
+        val esc = StringUtil::escapeXmlEntities
+        if (element is SigoAsmBuiltinDefineElement) {
+            return formatBuiltinDoc(element.project, element.builtin)
+        }
+        if (element is PsiComment) {
+            val (name, value) = SigoAsmDefines.extractGoDefine(element) ?: return null
+            val goFile = element.containingFile ?: return null
+            val lineNum = lineNumber(goFile, element.textOffset)
+            val comment = leadingCommentBlock(goFile.text, lineNum)
+            val builtin = SigoAsmDefines.builtinByName(name)
+            return buildString {
+                append(DocumentationMarkup.DEFINITION_START)
+                append("#define ").append(esc(name))
+                if (value.isNotEmpty()) append(" ").append(esc(value))
+                append(DocumentationMarkup.DEFINITION_END)
+                append(DocumentationMarkup.CONTENT_START)
+                if (comment.isNotEmpty()) {
+                    append(formatCommentHtml(comment))
+                } else if (builtin != null) {
+                    append(esc(builtin.description))
+                } else {
+                    append("Preprocessor and linker define declared via <code>//sigo:define</code>.")
+                }
+                append(DocumentationMarkup.CONTENT_END)
+                append(DocumentationMarkup.SECTIONS_START)
+                section("Source", "//sigo:define")
+                section("File", "${goFile.name}:$lineNum")
+                append(DocumentationMarkup.SECTIONS_END)
+            }
+        }
+        SigoAsmDefines.extractTargetYamlDefine(element)?.let { (name, value) ->
+            val yamlFile = element.containingFile ?: return null
+            val lineNum = lineNumber(yamlFile, element.textOffset)
+            val builtin = SigoAsmDefines.builtinByName(name)
+            return buildString {
+                append(DocumentationMarkup.DEFINITION_START)
+                append("#define ").append(esc(name))
+                if (value.isNotEmpty()) append(" ").append(esc(value))
+                append(DocumentationMarkup.DEFINITION_END)
+                append(DocumentationMarkup.CONTENT_START)
+                if (builtin != null) {
+                    append(esc(builtin.description))
+                } else {
+                    append("Preprocessor and linker define configured in <code>target.yaml</code> <code>linkerDefines</code>.")
+                }
+                append(DocumentationMarkup.CONTENT_END)
+                append(DocumentationMarkup.SECTIONS_START)
+                section("Source", "target.yaml linkerDefines")
+                section("File", "${yamlFile.name}:$lineNum")
+                append(DocumentationMarkup.SECTIONS_END)
+            }
+        }
+        return null
+    }
+
+    private fun normalizePreprocKey(tokenText: String): String =
+        "#${tokenText.trimStart('#', ' ', '\t').lowercase()}"
 
     private fun formatLabelDoc(file: SigoAsmFile, labelLeaf: PsiElement): String {
         val text = file.text
@@ -433,6 +596,18 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
             ".cfi_register" to DirectiveDoc("reg1, reg2", "Records that reg1's previous value is currently held in reg2."),
             ".macro" to DirectiveDoc("name [args...]", "Starts a GAS assembler macro definition."),
             ".endm" to DirectiveDoc("", "Ends a GAS assembler macro definition."),
+        )
+
+        private val PREPROCESSOR_DOCS = mapOf(
+            "#define" to DirectiveDoc("NAME [value]", "Defines a preprocessor macro or constant for conditional assembly and token substitution."),
+            "#undef" to DirectiveDoc("NAME", "Undefines a previously defined preprocessor macro."),
+            "#ifdef" to DirectiveDoc("NAME", "Assembles the following block only if macro NAME is defined."),
+            "#ifndef" to DirectiveDoc("NAME", "Assembles the following block only if macro NAME is not defined."),
+            "#if" to DirectiveDoc("expr", "Assembles the following block if constant expression expr evaluates to non-zero (supports defined(NAME), &&, ||, !, comparisons)."),
+            "#elif" to DirectiveDoc("expr", "Alternative conditional branch evaluated when preceding #if/#ifdef/#elif branches were false."),
+            "#else" to DirectiveDoc("", "Fallback conditional branch assembled when all preceding #if/#ifdef/#elif branches were false."),
+            "#endif" to DirectiveDoc("", "Terminates a #if, #ifdef, or #ifndef conditional block."),
+            "#include" to DirectiveDoc("\"file\" | <file>", "Includes another assembly or header file before assembling."),
         )
     }
 }
