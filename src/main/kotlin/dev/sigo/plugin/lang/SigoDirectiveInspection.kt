@@ -10,6 +10,9 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElementVisitor
 import dev.sigo.plugin.SigoBundle
+import dev.sigo.plugin.project.SdkContext
+import dev.sigo.plugin.project.SigoFileClassifier
+import dev.sigo.plugin.project.SigoProjectService
 
 /**
  * Checks SiGo directive comments: unknown `//sigo:` names, argument counts,
@@ -32,6 +35,13 @@ class SigoDirectiveInspection : LocalInspectionTool() {
         val wholeRange = TextRange(0, comment.textLength)
 
         if (directive.prefix == "go" && (directive.name == "inline" || directive.name == "noinline")) {
+            val vFile = comment.containingFile?.virtualFile
+            if (vFile != null) {
+                val svc = SigoProjectService.getInstance(comment.project)
+                if (SigoFileClassifier.classify(vFile, svc.state.sdkRoot, svc.resolveHostGoRoot()) == SdkContext.HOST) {
+                    return
+                }
+            }
             holder.registerProblem(
                 comment, SigoBundle.message("inspection.directive.inline.ignored", directive.name),
                 ProblemHighlightType.WEAK_WARNING, nameRange,

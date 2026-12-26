@@ -26,6 +26,7 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.SigoNotifications
 import dev.sigo.plugin.project.GoIntegration
+import dev.sigo.plugin.project.SdkContext
 import dev.sigo.plugin.project.SigoProjectDetector
 import dev.sigo.plugin.project.SigoProjectService
 import dev.sigo.plugin.sigoc.Sigoc
@@ -68,7 +69,7 @@ class SigoTargetWidget(private val project: Project) : StatusBarWidget, StatusBa
 
     /** The module's tags differ from those SiGo last wrote: edited by hand. */
     private fun tagsEdited(): Boolean {
-        if (!service.isConfigured) return false
+        if (!service.isConfigured || service.activeContext != SdkContext.SIGO) return false
         val module = ModuleManager.getInstance(project).modules.firstOrNull() ?: return false
         return GoIntegration.customTags(module) != service.appliedTags
     }
@@ -85,7 +86,11 @@ class SigoTargetWidget(private val project: Project) : StatusBarWidget, StatusBa
 
     override fun getTooltipText(): String = buildString {
         append(SigoBundle.message("widget.tooltip"))
-        if (tagsEdited()) append("\n").append(SigoBundle.message("widget.tooltip.edited"))
+        if (service.activeContext == SdkContext.HOST) {
+            append("\n").append(SigoBundle.message("widget.tooltip.host"))
+        } else if (tagsEdited()) {
+            append("\n").append(SigoBundle.message("widget.tooltip.edited"))
+        }
         if (service.appliedTags.isNotEmpty()) append("\n").append(service.appliedTags.joinToString(" "))
     }
 

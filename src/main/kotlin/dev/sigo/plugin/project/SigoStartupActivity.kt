@@ -26,7 +26,10 @@ class SigoStartupActivity : ProjectActivity {
             return
         }
         val sigo = SigoProjectDetector.isSigoProject(project)
-        if (sigo) activate(project)
+        if (sigo) {
+            activate(project)
+            project.service<SigoEditorContextManager>().syncCurrentEditor()
+        }
         if (sigo || SigoSettings.getInstance().toolchainMode == ToolchainMode.MANAGED) {
             SigoToolchainManager.getInstance().checkForUpdatesInBackground(project)
         }

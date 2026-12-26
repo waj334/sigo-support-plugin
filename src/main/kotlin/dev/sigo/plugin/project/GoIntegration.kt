@@ -32,8 +32,10 @@ internal object GoIntegration {
     fun setSdkHome(project: Project, home: String) {
         ApplicationManager.getApplication().assertIsDispatchThread()
         if (sameFile(sdkHome(project), home)) return
+        val sdk = GoSdk.fromHomePath(home).takeIf { it.isValid } ?: GoSdk.fromHomePath(home, true)
+        if (!sdk.isValid) return
         ApplicationManager.getApplication().runWriteAction {
-            GoSdkService.getInstance(project).setSdk(GoSdk.fromHomePath(home))
+            GoSdkService.getInstance(project).setSdk(sdk)
         }
     }
 
@@ -55,6 +57,10 @@ internal object GoIntegration {
     /** The OS and Arch of [module]'s build target. */
     fun osArch(module: Module): Pair<String?, String?> =
         GoModuleSettings.getInstance(module).buildTargetSettings.let { it.os to it.arch }
+
+    /** The Go plugin's default host OS and Arch values ("default"). */
+    fun defaultOsArch(): Pair<String, String> =
+        GoBuildTargetSettings().let { it.os to it.arch }
 
     /**
      * Sets every module's custom build tags to [tags], and its OS and Arch

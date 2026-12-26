@@ -39,8 +39,10 @@
         <postStartupActivity implementation="dev.sigo.plugin.project.SigoStartupActivity"/>
         <statusBarWidgetFactory id="SigoTarget" implementation="dev.sigo.plugin.target.SigoTargetWidgetFactory"
                                 order="first"/>
-        <statusBarWidgetFactory id="SigoDebugger" implementation="dev.sigo.plugin.target.SigoDebuggerWidgetFactory"
+        <statusBarWidgetFactory id="SigoSdk" implementation="dev.sigo.plugin.target.SigoSdkWidgetFactory"
                                 order="after SigoTarget"/>
+        <statusBarWidgetFactory id="SigoDebugger" implementation="dev.sigo.plugin.target.SigoDebuggerWidgetFactory"
+                                order="after SigoSdk"/>
         <statusBarWidgetFactory id="SigoDaemon" implementation="dev.sigo.plugin.debug.SigoDaemonWidgetFactory"
                                 order="after SigoDebugger"/>
 
@@ -86,6 +88,8 @@
                   topic="com.intellij.openapi.project.ModuleListener"/>
         <listener class="dev.sigo.plugin.project.SigoWidgetsListener"
                   topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
+        <listener class="dev.sigo.plugin.project.SigoEditorContextListener"
+                  topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
     </projectListeners>
 
     <actions>

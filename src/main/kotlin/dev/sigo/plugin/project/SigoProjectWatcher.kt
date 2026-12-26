@@ -8,6 +8,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetsManager
 import dev.sigo.plugin.debug.SigoDaemonWidgetFactory
 import dev.sigo.plugin.target.SigoDebuggerWidgetFactory
+import dev.sigo.plugin.target.SigoSdkWidgetFactory
 import dev.sigo.plugin.target.SigoTargetWidgetFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -55,6 +56,7 @@ class SigoProjectWatcher(private val project: Project, private val scope: Corout
         ApplicationManager.getApplication().invokeLater({
             val widgets = project.service<StatusBarWidgetsManager>()
             widgets.updateWidget(SigoTargetWidgetFactory::class.java)
+            widgets.updateWidget(SigoSdkWidgetFactory::class.java)
             widgets.updateWidget(SigoDebuggerWidgetFactory::class.java)
             widgets.updateWidget(SigoDaemonWidgetFactory::class.java)
         }, project.disposed)

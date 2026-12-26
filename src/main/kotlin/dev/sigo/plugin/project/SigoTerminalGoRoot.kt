@@ -35,8 +35,8 @@ class SigoTerminalGoRoot : GoExecutorExtension() {
 
         /** The GOROOT the user would have without SiGo, or "" for none. */
         fun userGoRoot(project: Project, ideEnvironment: Map<String, String> = System.getenv()): String {
-            val saved = project.getService(SigoProjectService::class.java)?.state?.userGoRoot
-            return listOfNotNull(saved, ideEnvironment["GOROOT"])
+            val state = project.getService(SigoProjectService::class.java)?.state
+            return listOfNotNull(state?.userGoRoot, state?.hostGoRoot, ideEnvironment["GOROOT"])
                 .firstOrNull { it.isNotBlank() && Files.isDirectory(Paths.get(it)) && !isSigoRoot(it) }
                 .orEmpty()
         }
