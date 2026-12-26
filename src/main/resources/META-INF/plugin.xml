@@ -54,7 +54,23 @@
         <localInspection language="go" shortName="SigoDirective" key="inspection.directive.name"
                          groupKey="inspection.group" enabledByDefault="true" level="WARNING"
                          implementationClass="dev.sigo.plugin.lang.SigoDirectiveInspection"/>
+        <localInspection language="go" shortName="SigoInlineAsm" key="inspection.asm.name"
+                         groupKey="inspection.group" enabledByDefault="true" level="WARNING"
+                         implementationClass="dev.sigo.plugin.asm.SigoInlineAsmInspection"/>
         <daemon.highlightInfoFilter implementation="dev.sigo.plugin.lang.SigoMissingBodyFilter"/>
+
+        <fileType name="SiGo Assembly" implementationClass="dev.sigo.plugin.asm.SigoAsmFileType"
+                  fieldName="INSTANCE" language="SigoAsm" extensions="S"/>
+        <fileTypeOverrider implementation="dev.sigo.plugin.asm.SigoAsmFileTypeOverrider"/>
+        <lang.parserDefinition language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmParserDefinition"/>
+        <lang.syntaxHighlighterFactory language="SigoAsm"
+                                       implementationClass="dev.sigo.plugin.asm.SigoAsmSyntaxHighlighterFactory"/>
+        <colorSettingsPage implementation="dev.sigo.plugin.asm.SigoAsmColorSettingsPage"/>
+        <lang.commenter language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmCommenter"/>
+        <lang.braceMatcher language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmPairedBraceMatcher"/>
+        <completion.contributor language="SigoAsm"
+                                implementationClass="dev.sigo.plugin.asm.SigoAsmCompletionContributor"/>
+        <multiHostInjector implementation="dev.sigo.plugin.asm.SigoInlineAsmInjector"/>
 
         <externalAnnotator language="go" implementationClass="dev.sigo.plugin.build.SigoExternalAnnotator"/>
 
