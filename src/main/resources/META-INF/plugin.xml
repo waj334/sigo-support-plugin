@@ -70,6 +70,9 @@
         <lang.braceMatcher language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmPairedBraceMatcher"/>
         <completion.contributor language="SigoAsm"
                                 implementationClass="dev.sigo.plugin.asm.SigoAsmCompletionContributor"/>
+        <lang.findUsagesProvider language="SigoAsm"
+                                 implementationClass="dev.sigo.plugin.asm.SigoAsmFindUsagesProvider"/>
+        <gotoDeclarationHandler implementation="dev.sigo.plugin.asm.SigoAsmGotoDeclarationHandler"/>
         <multiHostInjector implementation="dev.sigo.plugin.asm.SigoInlineAsmInjector"/>
 
         <externalAnnotator language="go" implementationClass="dev.sigo.plugin.build.SigoExternalAnnotator"/>

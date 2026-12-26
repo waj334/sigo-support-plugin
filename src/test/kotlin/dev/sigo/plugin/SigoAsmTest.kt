@@ -7,6 +7,7 @@ import com.intellij.psi.tree.IElementType
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.sigo.plugin.asm.SigoAsmFileType
 import dev.sigo.plugin.asm.SigoAsmFileTypeOverrider
+import dev.sigo.plugin.asm.SigoAsmGotoDeclarationHandler
 import dev.sigo.plugin.asm.SigoAsmLanguage
 import dev.sigo.plugin.asm.SigoAsmLexer
 import dev.sigo.plugin.asm.SigoAsmTokenTypes
@@ -203,6 +204,174 @@ class SigoAsmTest : BasePlatformTestCase() {
         val items = myFixture.completeBasic()
         val lookup = items?.map { it.lookupString }.orEmpty()
         assertTrue("Expected label 'my_handler' in $lookup", "my_handler" in lookup || myFixture.file.text.contains("b my_handler"))
+    }
+
+    fun testGotoDeclarationResolvesAsmLabelsConstantsGoExportsAndInlineAliases() {
+        val handler = SigoAsmGotoDeclarationHandler()
+
+        // 1. Go runtime file exporting `runtime.currentCPUSlot`, `runtime.cpus`, `runtime.gcSTWRequested`, and declaring `runtime.schedule`
+        myFixture.addFileToProject(
+            "runtime/multicore.go",
+            """
+            package runtime
+
+            //sigo:export cpus runtime.cpus
+            var cpus [4]uintptr
+
+            var (
+                //go:export gcSTWRequested runtime.gcSTWRequested
+                gcSTWRequested uint32
+            )
+
+            //go:export currentCPUSlot runtime.currentCPUSlot
+            //go:nosplit
+            func currentCPUSlot() uintptr { return 0 }
+
+            func schedule() {}
+            """.trimIndent(),
+        )
+
+        // 2. Another assembly file defining `runtime.exec:`
+        myFixture.addFileToProject(
+            "exec.S",
+            """
+            .global runtime.exec
+            runtime.exec:
+                bx lr
+            """.trimIndent(),
+        )
+
+        // 3. Assembly file referencing same-file label, .equ constant, 1f/2b numeric labels, cross-file asm, and Go symbols
+        val asmFile = myFixture.configureByText(
+            "goroutine.S",
+            """
+            .equ FRAME_SIZE, 128
+            #define MAGIC_VAL 42
+            .global PendSV_Handler
+            PendSV_Handler:
+                addi sp, sp, -FRAME_SIZE
+                mov  r0, #MAGIC_VAL
+                beq  .Lrestore
+                b    1f
+            .Lrestore:
+                bl   runtime.currentCPUSlot
+                ldr  r3, =runtime.cpus
+                ldr  r2, =runtime.gcSTWRequested
+                bl   runtime.schedule
+                bl   runtime.exec
+            1:
+                b    1b
+            """.trimIndent(),
+        )
+
+        fun resolveAt(needle: String): List<com.intellij.psi.PsiElement> {
+            val idx = asmFile.text.lastIndexOf(needle)
+            assertTrue("Needle not found: $needle", idx >= 0)
+            val leaf = asmFile.findElementAt(idx + 1)!!
+            return handler.getGotoDeclarationTargets(leaf, idx + 1, myFixture.editor)?.toList().orEmpty()
+        }
+
+        // Same-file .equ constant
+        val frameTargets = resolveAt("-FRAME_SIZE")
+        assertTrue("Expected FRAME_SIZE def", frameTargets.any { it.text == "FRAME_SIZE" && it.textOffset < asmFile.text.indexOf("PendSV_Handler:") })
+
+        // Same-file #define macro
+        val magicTargets = resolveAt("MAGIC_VAL\n")
+        assertTrue("Expected MAGIC_VAL def", magicTargets.any { it.text == "MAGIC_VAL" && it.textOffset < asmFile.text.indexOf("PendSV_Handler:") })
+
+        // Same-file .Lrestore label
+        val localLabelTargets = resolveAt(".Lrestore\n")
+        assertTrue("Expected .Lrestore: def", localLabelTargets.any { it.text == ".Lrestore:" })
+
+        // Numeric forward `1f` and backward `1b`
+        val fwdIdx = asmFile.text.indexOf("1f")
+        val fwdTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(fwdIdx)!!, fwdIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue("Expected 1: forward label", fwdTargets.any { it.text == "1:" && it.textOffset > fwdIdx })
+        val bwdIdx = asmFile.text.indexOf("1b")
+        val bwdTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(bwdIdx)!!, bwdIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue("Expected 1: backward label", bwdTargets.any { it.text == "1:" && it.textOffset < bwdIdx })
+
+        // Assembly -> Go //go:export currentCPUSlot runtime.currentCPUSlot (with stacked //go:nosplit)
+        val cpuSlotIdx = asmFile.text.indexOf("runtime.currentCPUSlot")
+        val cpuSlotTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(cpuSlotIdx)!!, cpuSlotIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue(
+            "Expected func currentCPUSlot(), got: ${cpuSlotTargets.map { it.text }}",
+            cpuSlotTargets.any { it is com.goide.psi.GoFunctionDeclaration && it.name == "currentCPUSlot" },
+        )
+
+        // Assembly -> Go //sigo:export cpus runtime.cpus and var (...) //go:export gcSTWRequested
+        val cpusIdx = asmFile.text.indexOf("runtime.cpus")
+        val cpusTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(cpusIdx)!!, cpusIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue(
+            "Expected var cpus, got: ${cpusTargets.map { it.text }}",
+            cpusTargets.any { it is com.goide.psi.GoVarDefinition && it.name == "cpus" },
+        )
+        val stwIdx = asmFile.text.indexOf("runtime.gcSTWRequested")
+        val stwTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(stwIdx)!!, stwIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue(
+            "Expected var gcSTWRequested, got: ${stwTargets.map { it.text }}",
+            stwTargets.any { it is com.goide.psi.GoVarDefinition && it.name == "gcSTWRequested" },
+        )
+
+        // Assembly -> Go package runtime func schedule()
+        val schedIdx = asmFile.text.indexOf("runtime.schedule")
+        val schedTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(schedIdx)!!, schedIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue(
+            "Expected func schedule(), got: ${schedTargets.map { it.text }}",
+            schedTargets.any { it is com.goide.psi.GoFunctionDeclaration && it.name == "schedule" },
+        )
+
+        // Assembly -> cross-file assembly label `runtime.exec:`
+        val execIdx = asmFile.text.indexOf("runtime.exec")
+        val execTargets = handler.getGotoDeclarationTargets(asmFile.findElementAt(execIdx)!!, execIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue(
+            "Expected runtime.exec: in exec.S, got: ${execTargets.map { it.text }}",
+            execTargets.any { it.text == "runtime.exec:" && it.containingFile.name == "exec.S" },
+        )
+
+        // 4. Go //sigo:extern comment -> assembly label `runtime.exec:` AND inline asm {{dst}} -> asm.Alias("dst")
+        val goFile = myFixture.configureByText(
+            "nav.go",
+            """
+            package main
+
+            import "asm"
+
+            //sigo:extern exec runtime.exec
+            func exec()
+
+            func readMask() uint32 {
+                var mask uint32
+                asm.Inline(`mrs {{dst}}, primask`, asm.Out(asm.Alias("dst"), &mask))
+                return mask
+            }
+            """.trimIndent(),
+        )
+        val externIdx = goFile.text.indexOf("runtime.exec")
+        val externComment = goFile.findElementAt(externIdx)!!
+        val externTargets = handler.getGotoDeclarationTargets(externComment, externIdx + 2, myFixture.editor)?.toList().orEmpty()
+        assertTrue(
+            "Expected runtime.exec: from //sigo:extern comment, got: ${externTargets.map { it.text }}",
+            externTargets.any { it.text == "runtime.exec:" && it.containingFile.name == "exec.S" },
+        )
+        val externFuncIdx = goFile.text.indexOf("func exec()") + "func ".length
+        val externFuncIdent = goFile.findElementAt(externFuncIdx)!!
+        val externFuncTargets = handler.getGotoDeclarationTargets(externFuncIdent, externFuncIdx, myFixture.editor)?.toList().orEmpty()
+        assertTrue(
+            "Expected runtime.exec: from bodyless func exec(), got: ${externFuncTargets.map { it.text }}",
+            externFuncTargets.any { it.text == "runtime.exec:" && it.containingFile.name == "exec.S" },
+        )
+
+        val lit = com.intellij.psi.util.PsiTreeUtil.findChildrenOfType(goFile, com.goide.psi.GoStringLiteral::class.java)
+            .first { "mrs" in it.text }
+        val injectedFile = InjectedLanguageManager.getInstance(project).getInjectedPsiFiles(lit)!!.first().first
+        val placeholderOffset = injectedFile.text.indexOf("{{dst}}")
+        val placeholderLeaf = injectedFile.findElementAt(placeholderOffset + 2)!!
+        val aliasTargets = handler.getGotoDeclarationTargets(placeholderLeaf, placeholderOffset + 2, null)?.toList().orEmpty()
+        assertTrue(
+            "Expected asm.Alias(\"dst\") target, got: ${aliasTargets.map { it.text }}",
+            aliasTargets.any { it.text == "\"dst\"" },
+        )
     }
 
     private fun tokenize(text: String): List<Pair<IElementType, String>> {
