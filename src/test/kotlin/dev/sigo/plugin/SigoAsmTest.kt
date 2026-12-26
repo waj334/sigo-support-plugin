@@ -668,6 +668,110 @@ class SigoAsmTest : BasePlatformTestCase() {
         assertTrue("Expected constraint expression in hover doc, got: $phDocHtml", phDocHtml?.contains("asm.Out") == true)
     }
 
+    fun testAssemblyCodeCompletionSuggestsGoPackageMembersConstantsLocalLabelsAndDirectives() {
+        myFixture.addFileToProject(
+            "runtime/multicore.go",
+            """
+            package runtime
+
+            //go:export currentCPUSlot runtime.currentCPUSlot
+            func currentCPUSlot() uintptr { return 0 }
+
+            //go:export schedule runtime.schedule
+            func schedule() bool { return false }
+
+            //sigo:export cpus runtime.cpus
+            var cpus [4]uintptr
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(
+            "exec.S",
+            """
+            .global runtime.exec
+            runtime.exec:
+                bx lr
+            """.trimIndent(),
+        )
+
+        // 1. Dotted Go package member completion: `bl runtime.<caret>`
+        myFixture.configureByText(
+            "complete_pkg.S",
+            """
+            .syntax unified
+            .thumb
+            PendSvHandler:
+                bl runtime.<caret>
+            """.trimIndent(),
+        )
+        val pkgItems = myFixture.completeBasic()?.map { it.lookupString }.orEmpty()
+        assertTrue("Expected currentCPUSlot in $pkgItems", "currentCPUSlot" in pkgItems)
+        assertTrue("Expected schedule in $pkgItems", "schedule" in pkgItems)
+        assertTrue("Expected cpus in $pkgItems", "cpus" in pkgItems)
+        assertTrue("Expected cross-file asm label exec in $pkgItems", "exec" in pkgItems)
+        assertFalse("Did not expect registers in runtime.<caret> completion: $pkgItems", "r0" in pkgItems)
+
+        // 2. Local label `.L<caret>` completes without doubling the leading dot
+        myFixture.configureByText(
+            "complete_local.S",
+            """
+            .syntax unified
+            PendSvHandler:
+                beq .Lrun_<caret>
+            .Lrun_scheduler:
+                bx lr
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        assertTrue(
+            "Expected 'beq .Lrun_scheduler' without double dot, got:\n${myFixture.file.text}",
+            myFixture.file.text.contains("beq .Lrun_scheduler") && !myFixture.file.text.contains("..Lrun_scheduler"),
+        )
+
+        // 3. ARM immediate `#CPU_<caret>` completes `.equ` constant
+        myFixture.configureByText(
+            "complete_const.S",
+            """
+            .syntax unified
+            .equ CPU_LAST_OFFSET, 4
+            PendSvHandler:
+                ldr r3, [r1, #CPU_L<caret>]
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        assertTrue(
+            "Expected '#CPU_LAST_OFFSET', got:\n${myFixture.file.text}",
+            myFixture.file.text.contains("#CPU_LAST_OFFSET"),
+        )
+
+        // 4. Directive `.thumb_f<caret>` completes without doubling the leading dot
+        myFixture.configureByText(
+            "complete_dir.S",
+            """
+            .syntax unified
+            .thumb_f<caret>
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        assertTrue(
+            "Expected '.thumb_func' without double dot, got:\n${myFixture.file.text}",
+            myFixture.file.text.contains(".thumb_func") && !myFixture.file.text.contains("..thumb_func"),
+        )
+
+        // 5. Architecture-aware instruction completion at statement start
+        myFixture.configureByText(
+            "complete_insn.S",
+            """
+            .syntax unified
+            .thumb
+            PendSvHandler:
+                cps<caret>
+            """.trimIndent(),
+        )
+        val insnItems = myFixture.completeBasic()?.map { it.lookupString }.orEmpty()
+        assertTrue("Expected cpsid in ARM instruction completion: $insnItems", "cpsid" in insnItems)
+        assertFalse("Did not expect RISC-V mret in ARM file: $insnItems", "mret" in insnItems)
+    }
+
     private fun tokenize(text: String): List<Pair<IElementType, String>> {
         val lexer = SigoAsmLexer()
         lexer.start(text)

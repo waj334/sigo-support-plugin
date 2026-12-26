@@ -5,6 +5,7 @@ import com.goide.psi.GoFunctionDeclaration
 import com.goide.psi.GoVarDeclaration
 import com.goide.psi.GoVarDefinition
 import com.goide.psi.GoVarSpec
+import com.goide.stubs.index.GoPackagesIndex
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationHandler
 import com.intellij.lang.cacheBuilder.DefaultWordsScanner
 import com.intellij.lang.cacheBuilder.WordsScanner
@@ -21,6 +22,7 @@ import com.intellij.psi.PsiManager
 import com.intellij.psi.search.FilenameIndex
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.PsiSearchHelper
+import com.intellij.psi.stubs.StubIndex
 import com.intellij.psi.tree.TokenSet
 import com.intellij.psi.util.PsiTreeUtil
 import dev.sigo.plugin.lang.DirectiveComment
@@ -330,11 +332,12 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         val checkedDirect = HashSet<GoFile>()
         val checkedDirectives = HashSet<GoFile>()
 
-        // 1. Direct Go package-level func/var matching `<pkg>.<name>` (stub-backed, avoids AST parsing).
+        // 1. Direct Go package-level func/var matching `<pkg>.<name>` via GoPackagesIndex (stub-backed, O(1) lookup).
         if (wantPkg != null) {
-            helper.processAllFilesWithWord(wantShortName, scope, { psiFile ->
+            val pkgShort = wantPkg.substringAfterLast('/')
+            for (psiFile in StubIndex.getElements(GoPackagesIndex.KEY, pkgShort, project, scope, GoFile::class.java)) {
                 ProgressManager.checkCanceled()
-                if (psiFile is GoFile && checkedDirect.add(psiFile) && packageMatches(psiFile, wantPkg)) {
+                if (checkedDirect.add(psiFile) && packageMatches(psiFile, wantPkg)) {
                     for (fn in psiFile.functions) {
                         if (fn.name == wantShortName && fn.block != null) {
                             directMatches += fn
@@ -346,8 +349,7 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
                         }
                     }
                 }
-                true
-            }, true)
+            }
         }
 
         // 2. Explicit `//go:export`, `//sigo:export`, `//go:linkname`, `//sigo:linkname`, `//sigo:interrupt`.

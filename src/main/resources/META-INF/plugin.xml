@@ -70,6 +70,7 @@
         <lang.braceMatcher language="SigoAsm" implementationClass="dev.sigo.plugin.asm.SigoAsmPairedBraceMatcher"/>
         <completion.contributor language="SigoAsm"
                                 implementationClass="dev.sigo.plugin.asm.SigoAsmCompletionContributor"/>
+        <typedHandler implementation="dev.sigo.plugin.asm.SigoAsmTypedHandler"/>
         <lang.findUsagesProvider language="SigoAsm"
                                  implementationClass="dev.sigo.plugin.asm.SigoAsmFindUsagesProvider"/>
         <lang.documentationProvider language="SigoAsm"
