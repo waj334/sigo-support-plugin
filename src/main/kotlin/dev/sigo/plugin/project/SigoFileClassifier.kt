@@ -67,11 +67,11 @@ internal object SigoFileClassifier {
         sdkRoot: String? = null,
         hostGoRoot: String? = null,
     ): FileContext? {
-        if (file.isDirectory) return null
+        if (!file.isValid || file.isDirectory) return null
         val name = file.name
         if (name in TARGET_FILES) return FileContext(SdkContext.SIGO, toNioPathOrNull(file))
         if (name == "go.mod") {
-            val parent = file.parent
+            val parent = file.parent?.takeIf { it.isValid }
             val target = parent?.let(::findTargetFile)
             if (target != null) return FileContext(SdkContext.SIGO, toNioPathOrNull(target))
             val text = loadText(file)
@@ -93,7 +93,7 @@ internal object SigoFileClassifier {
 
         val relSegments = mutableListOf<String>()
         var dir: VirtualFile? = file.parent
-        while (dir != null) {
+        while (dir != null && dir.isValid) {
             val target = findTargetFile(dir)
             if (target != null) return FileContext(SdkContext.SIGO, toNioPathOrNull(target))
             // SiGo's own bare-metal stdlib/runtime lives under src/ next to src/index.yaml.
@@ -102,7 +102,7 @@ internal object SigoFileClassifier {
                 return FileContext(SdkContext.SIGO, packagePath = pkg)
             }
             val goMod = dir.findChild("go.mod")
-            if (goMod != null && !goMod.isDirectory) {
+            if (goMod != null && goMod.isValid && !goMod.isDirectory) {
                 val text = loadText(goMod)
                 if (text != null && isSigoGoModText(text)) {
                     val modPath = parseModulePath(text)

@@ -374,6 +374,139 @@ class SigoAsmTest : BasePlatformTestCase() {
         )
     }
 
+    fun testFindUsagesFindsAssemblyUsagesOfGoDeclsAndAsmLabels() {
+        val runtimeFile = myFixture.addFileToProject(
+            "runtime/multicore.go",
+            """
+            package runtime
+
+            //go:export currentCPUSlot runtime.currentCPUSlot
+            //go:nosplit
+            func currentCPUSlot() uintptr { return 0 }
+
+            func schedule() bool { return false }
+
+            var (
+                //go:export gcSTWRequested runtime.gcSTWRequested
+                gcSTWRequested uint32
+            )
+
+            //sigo:export exit _exit
+            func exit(code int) {}
+
+            //sigo:extern exec runtime.exec
+            func exec()
+            """.trimIndent(),
+        ) as com.goide.psi.GoFile
+
+        myFixture.addFileToProject("chip/go.mod", "module pkg.si-go.dev/chip\n\ngo 1.24.0\n")
+        val execAsm = myFixture.addFileToProject(
+            "chip/arm/cortexm/exec.S",
+            """
+            .global runtime.exec
+            runtime.exec:
+                bx lr
+            """.trimIndent(),
+        )
+        val goroutineAsm = myFixture.addFileToProject(
+            "chip/arm/cortexm/goroutine.S",
+            """
+            .equ FRAME_SIZE, 128
+            .global runtime.currentCPUSlot
+            PendSvHandler:
+                addi sp, sp, -FRAME_SIZE
+                bl   runtime.currentCPUSlot
+                bl   runtime.schedule
+                ldr  r2, =runtime.gcSTWRequested
+                bl   _exit
+                bl   runtime.exec
+                beq  .Lrestore
+                b    1f
+            .Lrestore:
+                bx   lr
+            1:
+                b    1b
+            """.trimIndent(),
+        )
+        // Also verify GNU-syntax lowercase `.s` file overridden to SigoAsmFileType
+        myFixture.addFileToProject(
+            "chip/riscv/trap.s",
+            """
+            .text
+            trap_entry:
+                call runtime.currentCPUSlot
+                ret
+            """.trimIndent(),
+        )
+
+        fun usagesOf(el: com.intellij.psi.PsiElement) =
+            com.intellij.psi.search.searches.ReferencesSearch.search(el).findAll()
+
+        // 1. Unexported Go func currentCPUSlot() -> usages across .S and GNU .s in another package directory
+        val currentCPUSlot = runtimeFile.functions.first { it.name == "currentCPUSlot" }
+        val cpuSlotRefs = usagesOf(currentCPUSlot)
+        val cpuSlotAsmFiles = cpuSlotRefs.map { it.element.containingFile.name to it.element.text }
+        assertTrue(
+            "Expected goroutine.S usages of currentCPUSlot, got: $cpuSlotAsmFiles",
+            cpuSlotRefs.count { it.element.containingFile.name == "goroutine.S" && it.element.text == "runtime.currentCPUSlot" } == 2,
+        )
+        assertTrue(
+            "Expected trap.s usage of currentCPUSlot, got: $cpuSlotAsmFiles",
+            cpuSlotRefs.any { it.element.containingFile.name == "trap.s" && it.element.text == "runtime.currentCPUSlot" },
+        )
+
+        // 2. Unexported Go func schedule() without //go:export -> bl runtime.schedule in goroutine.S
+        val schedule = runtimeFile.functions.first { it.name == "schedule" }
+        val scheduleRefs = usagesOf(schedule)
+        assertTrue(
+            "Expected goroutine.S usage of schedule, got: ${scheduleRefs.map { it.element.containingFile.name to it.element.text }}",
+            scheduleRefs.any { it.element.containingFile.name == "goroutine.S" && it.element.text == "runtime.schedule" },
+        )
+
+        // 3. Exported Go var inside var (...) block -> ldr r2, =runtime.gcSTWRequested
+        val stwVar = runtimeFile.vars.first { it.name == "gcSTWRequested" }
+        val stwRefs = usagesOf(stwVar)
+        assertTrue(
+            "Expected goroutine.S usage of gcSTWRequested, got: ${stwRefs.map { it.element.text }}",
+            stwRefs.any { it.element.containingFile.name == "goroutine.S" && it.element.text == "runtime.gcSTWRequested" },
+        )
+
+        // 4. Custom export linkname //sigo:export exit _exit -> bl _exit
+        val exitFunc = runtimeFile.functions.first { it.name == "exit" }
+        val exitRefs = usagesOf(exitFunc)
+        assertTrue(
+            "Expected goroutine.S usage of _exit, got: ${exitRefs.map { it.element.text }}",
+            exitRefs.any { it.element.containingFile.name == "goroutine.S" && it.element.text == "_exit" },
+        )
+
+        // 5. Same-file assembly .Lrestore: label, numeric 1: label, and .equ FRAME_SIZE constant
+        val localLabelDef = goroutineAsm.findElementAt(goroutineAsm.text.indexOf(".Lrestore:"))!!
+        val localLabelRefs = usagesOf(localLabelDef)
+        assertEquals(listOf(".Lrestore"), localLabelRefs.map { it.element.text })
+
+        val numericLabelDef = goroutineAsm.findElementAt(goroutineAsm.text.indexOf("1:"))!!
+        val numericLabelRefs = usagesOf(numericLabelDef)
+        assertEquals(setOf("1f", "1b"), numericLabelRefs.map { it.element.text }.toSet())
+
+        val frameSizeDef = goroutineAsm.findElementAt(goroutineAsm.text.indexOf("FRAME_SIZE"))!!
+        val frameSizeRefs = usagesOf(frameSizeDef)
+        assertEquals(1, frameSizeRefs.size)
+        assertEquals("FRAME_SIZE", frameSizeRefs.first().element.text)
+        assertTrue(frameSizeRefs.first().element.textOffset > frameSizeDef.textOffset)
+
+        // 6. Cross-file assembly label `runtime.exec:` -> .global, bl runtime.exec, and Go //sigo:extern comment
+        val execLabelDef = execAsm.findElementAt(execAsm.text.indexOf("runtime.exec:"))!!
+        val execRefs = usagesOf(execLabelDef)
+        assertTrue(
+            "Expected goroutine.S usage of runtime.exec, got: ${execRefs.map { it.element.containingFile.name to it.element.text }}",
+            execRefs.any { it.element.containingFile.name == "goroutine.S" && it.element.text == "runtime.exec" },
+        )
+        assertTrue(
+            "Expected multicore.go //sigo:extern usage of runtime.exec, got: ${execRefs.map { it.element.containingFile.name to it.element.text }}",
+            execRefs.any { it.element.containingFile.name == "multicore.go" && it.canonicalText == "runtime.exec" },
+        )
+    }
+
     private fun tokenize(text: String): List<Pair<IElementType, String>> {
         val lexer = SigoAsmLexer()
         lexer.start(text)

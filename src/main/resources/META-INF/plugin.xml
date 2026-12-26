@@ -72,6 +72,9 @@
                                 implementationClass="dev.sigo.plugin.asm.SigoAsmCompletionContributor"/>
         <lang.findUsagesProvider language="SigoAsm"
                                  implementationClass="dev.sigo.plugin.asm.SigoAsmFindUsagesProvider"/>
+        <findUsagesHandlerFactory implementation="dev.sigo.plugin.asm.SigoAsmFindUsagesHandlerFactory"/>
+        <useScopeEnlarger implementation="dev.sigo.plugin.asm.SigoAsmUseScopeEnlarger"/>
+        <referencesSearch implementation="dev.sigo.plugin.asm.SigoAsmReferencesSearcher"/>
         <gotoDeclarationHandler implementation="dev.sigo.plugin.asm.SigoAsmGotoDeclarationHandler"/>
         <multiHostInjector implementation="dev.sigo.plugin.asm.SigoInlineAsmInjector"/>
 

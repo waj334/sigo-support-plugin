@@ -447,13 +447,7 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         return null
     }
 
-    private fun wordForIndex(symbol: String): String? {
-        // Pick the longest alphanumeric/underscore word segment so IntelliJ's word index matches it.
-        return WORD_SEGMENT_REGEX.findAll(symbol)
-            .map { it.value }
-            .maxByOrNull { it.length }
-            ?.takeIf { it.isNotEmpty() }
-    }
+    private fun wordForIndex(symbol: String): String? = Companion.wordForIndex(symbol)
 
     private fun collectTokens(file: PsiFile, tokenType: com.intellij.psi.tree.IElementType): List<PsiElement> {
         val out = mutableListOf<PsiElement>()
@@ -463,18 +457,6 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
             if (leaf.node?.elementType == tokenType) out += leaf
         }
         return out
-    }
-
-    private fun collectLeaves(element: PsiElement, out: MutableList<PsiElement>) {
-        var child = element.firstChild
-        if (child == null) {
-            out += element
-            return
-        }
-        while (child != null) {
-            collectLeaves(child, out)
-            child = child.nextSibling
-        }
     }
 
     private fun nextNonWhitespace(leaves: List<PsiElement>, from: Int): PsiElement? {
@@ -492,9 +474,27 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
     companion object {
         private val NUMERIC_BRANCH_REGEX = Regex("""^([0-9]+)([fFbB])$""")
         private val WORD_SEGMENT_REGEX = Regex("""[A-Za-z_][A-Za-z0-9_]*""")
-        private val VALUE_DEF_DIRECTIVES = setOf(".equ", ".set", ".literal")
-        private val EXPORT_DIRECTIVES = setOf("export", "linkname", "interrupt")
+        internal val VALUE_DEF_DIRECTIVES = setOf(".equ", ".set", ".literal")
+        internal val EXPORT_DIRECTIVES = setOf("export", "linkname", "interrupt")
         private val NAVIGABLE_DIRECTIVES = setOf("extern", "export", "linkname", "interrupt")
+
+        internal fun wordForIndex(symbol: String): String? =
+            WORD_SEGMENT_REGEX.findAll(symbol)
+                .map { it.value }
+                .maxByOrNull { it.length }
+                ?.takeIf { it.isNotEmpty() }
+
+        internal fun collectLeaves(element: PsiElement, out: MutableList<PsiElement>) {
+            var child = element.firstChild
+            if (child == null) {
+                out += element
+                return
+            }
+            while (child != null) {
+                collectLeaves(child, out)
+                child = child.nextSibling
+            }
+        }
     }
 }
 

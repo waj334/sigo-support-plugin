@@ -38,7 +38,7 @@ class SigoAsmFileTypeOverrider : FileTypeOverrider {
         if (name.endsWith(".S")) {
             return SigoAsmFileType
         }
-        if (name.endsWith(".s") && isSigoAssemblyDirectory(file) && !looksLikePlan9Assembly(file)) {
+        if (name.endsWith(".s") && file.isValid && isSigoAssemblyDirectory(file) && !looksLikePlan9Assembly(file)) {
             return SigoAsmFileType
         }
         return null
@@ -46,11 +46,11 @@ class SigoAsmFileTypeOverrider : FileTypeOverrider {
 
     private fun isSigoAssemblyDirectory(file: VirtualFile): Boolean {
         var dir: VirtualFile? = file.parent
-        while (dir != null) {
+        while (dir != null && dir.isValid) {
             if (dir.findChild("target.yaml") != null || dir.findChild("target.yml") != null) return true
             if (dir.name == "src" && dir.findChild("index.yaml") != null) return true
             val goMod = dir.findChild("go.mod")
-            if (goMod != null && !goMod.isDirectory) {
+            if (goMod != null && goMod.isValid && !goMod.isDirectory) {
                 return SigoFileClassifier.isSigoGoMod(goMod)
             }
             dir = dir.parent
