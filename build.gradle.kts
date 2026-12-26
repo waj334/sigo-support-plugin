@@ -52,6 +52,25 @@ intellijPlatform {
             create(IntelliJPlatformType.GoLand, providers.gradleProperty("latestGoLandVersion"))
         }
     }
+
+    signing {
+        certificateChain = providers.environmentVariable("CERTIFICATE_CHAIN")
+        privateKey = providers.environmentVariable("PRIVATE_KEY")
+        password = providers.environmentVariable("PRIVATE_KEY_PASSWORD")
+    }
+
+    publishing {
+        token = providers.environmentVariable("JETBRAINS_PLUGINS_API_TOKEN")
+        // Pre-release tags like 0.1.0-alpha.1 or 0.1.0-rc.1 publish to the
+        // matching Marketplace channel; plain semver tags go to "default".
+        val pluginVersion = project.version.toString()
+        channels = listOf(
+            pluginVersion
+                .substringAfter('-', "")
+                .substringBefore('.')
+                .ifEmpty { "default" }
+        )
+    }
 }
 
 // Run the plugin in the newest GoLand, and in IntelliJ IDEA with the Go
