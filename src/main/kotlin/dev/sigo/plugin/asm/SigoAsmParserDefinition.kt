@@ -21,6 +21,7 @@ import com.intellij.psi.PsiNameIdentifierOwner
 import com.intellij.psi.PsiPolyVariantReferenceBase
 import com.intellij.psi.PsiReference
 import com.intellij.psi.ResolveResult
+import com.intellij.psi.impl.source.resolve.ResolveCache
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.LocalSearchScope
 import com.intellij.psi.search.SearchScope
@@ -103,11 +104,8 @@ private class SigoAsmElementReference(
     element: SigoAsmRefElement,
 ) : PsiPolyVariantReferenceBase<SigoAsmRefElement>(element, TextRange(0, element.textLength), false) {
     override fun multiResolve(incompleteCode: Boolean): Array<ResolveResult> {
-        val asmFile = myElement.containingFile as? SigoAsmFile ?: return ResolveResult.EMPTY_ARRAY
-        val leaf = myElement.firstChild ?: return ResolveResult.EMPTY_ARRAY
-        val targets = SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile)
-        if (targets.isEmpty()) return ResolveResult.EMPTY_ARRAY
-        return Array(targets.size) { i -> PsiElementResolveResult(targets[i]) }
+        return ResolveCache.getInstance(myElement.project)
+            .resolveWithCaching(this, RESOLVER, false, incompleteCode)
     }
 
     override fun isReferenceTo(element: PsiElement): Boolean {
@@ -131,6 +129,16 @@ private class SigoAsmElementReference(
     }
 
     override fun handleElementRename(newElementName: String): PsiElement = myElement
+
+    companion object {
+        private val RESOLVER = ResolveCache.PolyVariantResolver<SigoAsmElementReference> { ref, _ ->
+            val asmFile = ref.myElement.containingFile as? SigoAsmFile ?: return@PolyVariantResolver ResolveResult.EMPTY_ARRAY
+            val leaf = ref.myElement.firstChild ?: return@PolyVariantResolver ResolveResult.EMPTY_ARRAY
+            val targets = SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile)
+            if (targets.isEmpty()) ResolveResult.EMPTY_ARRAY
+            else Array(targets.size) { i -> PsiElementResolveResult(targets[i]) }
+        }
+    }
 }
 
 class SigoAsmParser : PsiParser {

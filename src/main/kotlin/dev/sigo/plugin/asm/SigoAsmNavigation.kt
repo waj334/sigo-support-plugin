@@ -10,6 +10,7 @@ import com.intellij.lang.cacheBuilder.DefaultWordsScanner
 import com.intellij.lang.cacheBuilder.WordsScanner
 import com.intellij.lang.findUsages.FindUsagesProvider
 import com.intellij.lang.injection.InjectedLanguageManager
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
@@ -48,6 +49,12 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         val project = file.project
 
         if (file is SigoAsmFile) {
+            val refEl = sourceElement.parent as? SigoAsmRefElement
+            val poly = refEl?.reference as? com.intellij.psi.PsiPolyVariantReference
+            if (poly != null) {
+                val resolved = poly.multiResolve(false).mapNotNull { it.element }
+                return resolved.takeIf { it.isNotEmpty() }?.toTypedArray()
+            }
             return resolveInAsmFile(sourceElement, file, project)
         }
         if (file is GoFile) {
@@ -260,12 +267,18 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         val seenFiles = HashSet<PsiFile>()
         if (exclude != null) seenFiles += exclude
 
+        val labelMarker = "$symbol:"
         val helper = PsiSearchHelper.getInstance(project)
         fun searchScope(scope: GlobalSearchScope) {
             helper.processAllFilesWithWord(searchWord, scope, { psiFile ->
                 ProgressManager.checkCanceled()
-                if (psiFile is SigoAsmFile && seenFiles.add(psiFile) && psiFile.viewProvider.contents.contains(symbol)) {
-                    found.addAll(findDefinitionsInAsmFile(psiFile, symbol))
+                if (psiFile is SigoAsmFile && seenFiles.add(psiFile)) {
+                    val text = psiFile.viewProvider.contents
+                    if (text.contains(labelMarker) ||
+                        (text.contains(symbol) && (text.contains(".equ") || text.contains(".set") || text.contains("#define")))
+                    ) {
+                        found.addAll(findDefinitionsInAsmFile(psiFile, symbol))
+                    }
                 }
                 true
             }, true)
@@ -277,8 +290,9 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
             searchScope(GlobalSearchScope.allScope(project))
         }
 
-        // Fallback for light test fixtures / newly created files where word index hasn't scanned yet.
-        if (found.isEmpty()) {
+        // Light test fixtures may not have flushed word indexes for freshly created virtual files;
+        // NEVER scan every .S/.s file in real workspaces (e.g. thirdparty/llvm-project).
+        if (found.isEmpty() && ApplicationManager.getApplication().isUnitTestMode) {
             val psiManager = PsiManager.getInstance(project)
             for (ext in listOf("S", "s")) {
                 for (vf in FilenameIndex.getAllFilesByExt(project, ext, projectScope)) {

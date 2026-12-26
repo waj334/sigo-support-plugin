@@ -7,6 +7,7 @@ import com.goide.psi.GoVarDefinition
 import com.goide.psi.GoVarSpec
 import com.intellij.find.findUsages.FindUsagesHandler
 import com.intellij.find.findUsages.FindUsagesHandlerFactory
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.QueryExecutorBase
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
@@ -171,8 +172,9 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
                 }, true)
                 if (stopped) return false
 
-                // Fallback for light test fixtures / newly created files where word index hasn't scanned yet.
-                if (!foundAny) {
+                // Light test fixtures may not have flushed word indexes yet; never scan every .S/.s
+                // file in real workspaces (which can contain thousands of unrelated LLVM test files).
+                if (!foundAny && ApplicationManager.getApplication().isUnitTestMode) {
                     val psiManager = PsiManager.getInstance(project)
                     for (ext in listOf("S", "s")) {
                         for (vf in FilenameIndex.getAllFilesByExt(project, ext, scope)) {

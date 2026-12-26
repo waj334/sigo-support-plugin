@@ -4,6 +4,7 @@ import com.intellij.lang.Language
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.fileTypes.LanguageFileType
 import com.intellij.openapi.fileTypes.impl.FileTypeOverrider
+import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import dev.sigo.plugin.SigoIcons
@@ -51,14 +52,24 @@ class SigoAsmFileTypeOverrider : FileTypeOverrider {
             if (dir.name == "src" && dir.findChild("index.yaml") != null) return true
             val goMod = dir.findChild("go.mod")
             if (goMod != null && goMod.isValid && !goMod.isDirectory) {
-                return SigoFileClassifier.isSigoGoMod(goMod)
+                return isCachedSigoGoMod(goMod)
             }
             dir = dir.parent
         }
         return false
     }
 
+    private fun isCachedSigoGoMod(goMod: VirtualFile): Boolean {
+        val stamp = goMod.modificationStamp
+        val cached = goMod.getUserData(SIGO_GOMOD_CACHE_KEY)
+        if (cached != null && cached.first == stamp) return cached.second
+        val result = SigoFileClassifier.isSigoGoMod(goMod)
+        goMod.putUserData(SIGO_GOMOD_CACHE_KEY, stamp to result)
+        return result
+    }
+
     companion object {
+        private val SIGO_GOMOD_CACHE_KEY = Key.create<Pair<Long, Boolean>>("sigo.asm.isSigoGoMod")
         private val PLAN9_PATTERN = Regex("""(?m)^\s*(TEXT|DATA|GLOBL)\s+\S*\(SB\)""")
 
         internal fun looksLikePlan9Assembly(file: VirtualFile): Boolean {

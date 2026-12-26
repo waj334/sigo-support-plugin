@@ -45,10 +45,10 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
             type == SigoAsmTokenTypes.DIRECTIVE && contextElement.text.lowercase() in DIRECTIVE_DOCS ->
                 contextElement
             contextElement.parent is SigoAsmRefElement ->
-                // Resolve assembly references directly here so hover/Quick Doc gets the actual
+                // Resolve via the cached SigoAsmElementReference so hover/Quick Doc gets the actual
                 // GoFunctionDeclaration / GoVarDefinition / SigoAsmLabelElement / SigoAsmConstDefElement
                 // instead of DocumentationTargetFinder stopping on PsiPolyVariantReference.element.
-                SigoAsmGotoDeclarationHandler.resolveAsmLeaf(contextElement, file).firstOrNull()
+                resolveRef(contextElement.parent as SigoAsmRefElement)
             else -> null
         }
     }
@@ -133,6 +133,10 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
     }
 
     private fun resolveRef(refElement: SigoAsmRefElement): PsiElement? {
+        val poly = refElement.reference as? com.intellij.psi.PsiPolyVariantReference
+        if (poly != null) {
+            return poly.multiResolve(false).firstNotNullOfOrNull { it.element }
+        }
         val asmFile = refElement.containingFile as? SigoAsmFile ?: return null
         val leaf = refElement.firstChild ?: return null
         return SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile).firstOrNull()
