@@ -45,8 +45,20 @@ intellijPlatform {
             untilBuild = provider { null }
         }
         changeNotes = provider {
-            changelog.renderItem(changelog.getOrNull(project.version.toString()) ?: changelog.getUnreleased(),
-                org.jetbrains.changelog.Changelog.OutputType.HTML)
+            val ver = project.version.toString()
+            val item = changelog.getOrNull(ver)
+            if (item != null) {
+                changelog.renderItem(
+                    item.withHeader(true).withEmptySections(false),
+                    org.jetbrains.changelog.Changelog.OutputType.HTML,
+                )
+            } else {
+                val body = changelog.renderItem(
+                    changelog.getUnreleased().withHeader(false).withEmptySections(false),
+                    org.jetbrains.changelog.Changelog.OutputType.HTML,
+                )
+                "<h2>$ver</h2>\n$body"
+            }
         }
     }
 
