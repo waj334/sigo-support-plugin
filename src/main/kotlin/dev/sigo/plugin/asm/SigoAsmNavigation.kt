@@ -477,6 +477,12 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         internal val VALUE_DEF_DIRECTIVES = setOf(".equ", ".set", ".literal")
         internal val EXPORT_DIRECTIVES = setOf("export", "linkname", "interrupt")
         private val NAVIGABLE_DIRECTIVES = setOf("extern", "export", "linkname", "interrupt")
+        private val SHARED = SigoAsmGotoDeclarationHandler()
+
+        internal fun isNumericBranch(text: String): Boolean = NUMERIC_BRANCH_REGEX.matches(text)
+
+        internal fun resolveAsmLeaf(leaf: PsiElement, file: SigoAsmFile): List<PsiElement> =
+            SHARED.resolveInAsmFile(leaf, file, file.project)?.toList().orEmpty()
 
         internal fun wordForIndex(symbol: String): String? =
             WORD_SEGMENT_REGEX.findAll(symbol)

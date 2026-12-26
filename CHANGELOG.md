@@ -14,7 +14,7 @@
 - The Goroutines tab shows heap use as a bar.
 - SiGo target switcher in the status bar; the active target sets the Go plugin's build tags, OS and Arch.
 - Completion, quick documentation and inspections for `//sigo:` directives.
-- No "missing function body" error on `//sigo:extern` / `//sigo:linkage` functions.
+- No "missing function body" error on forward declarations (`//sigo:extern` / `//sigo:linkage` / `//sigo:linkname`, `.S`-backed packages, and SiGo bare-metal packages).
 - JSON Schema for `target.yaml`.
 - *Build SiGo Target* with progress and diagnostics in the Build tool window, and optional diagnostics after saving.
 - Settings: `sigoc` path, automatic configuration, diagnostics after saving, serial console defaults.
@@ -27,5 +27,5 @@
 - Toolchain version manager in Settings: install, switch, and uninstall GitHub release and nightly SiGo toolchains (with SHA-256 verification) alongside local installations, with automatic update notifications for stable releases and manual or optional automatic background updates for nightly builds.
 - Automatic editor-focus switching between host Go and SiGo GOROOT/build tags (including nearest `target.yaml`, multi-core matching, and package-path target inference for `chip`, `board`, `runtime`, and `.S`/`.s` files without a `target.yaml`) for mixed workspaces, with a status bar `SDK: Auto | Go | SiGo` override and configured CPU indicator when SiGo is active.
 - New Project wizard pins compatible `pkg.si-go.dev/chip`, `board`, and `drivers` module versions reported by `sigoc ide version`.
-- Standalone GNU/LLVM assembly support (`.S` and GNU-syntax `.s` files in SiGo packages) for ARM, RISC-V, and Xtensa with syntax highlighting, color settings, commenting, brace matching, label/directive/register completion, Go-to-Declaration, and Find Usages across assembly labels/constants, `//sigo:export`/`//go:export`/`//sigo:extern` directives, and Go functions/variables, without requiring CLion.
+- Standalone GNU/LLVM assembly support (`.S` and GNU-syntax `.s` files in SiGo packages) for ARM, RISC-V, and Xtensa with syntax highlighting, color settings, commenting, brace matching, label/directive/register completion, Ctrl+Hover hyperlink underline & signature tooltips, hover/Quick Documentation, Go-to-Declaration, and Find Usages across assembly labels/constants, `//sigo:export`/`//go:export`/`//sigo:extern` directives, and Go functions/variables, without requiring CLion.
 - Inline assembly (`asm.Inline` / `asm.InlineWithResult`) language injection, `{{alias}}` completion & Go-to-Declaration, and inspections for empty templates, undefined/duplicate/unused aliases, and out-of-range `$N` constraint indices.

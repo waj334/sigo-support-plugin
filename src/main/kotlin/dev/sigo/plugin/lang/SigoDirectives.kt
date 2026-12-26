@@ -6,6 +6,7 @@ import com.goide.psi.GoFunctionOrMethodDeclaration
 import com.goide.psi.GoGoStatement
 import com.goide.psi.GoTypeDeclaration
 import com.goide.psi.GoVarDeclaration
+import com.goide.psi.GoVarSpec
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -105,6 +106,7 @@ object DirectivePlacement {
         is GoFunctionOrMethodDeclaration ->
             if (element.block == null) setOf("func", "bodyless-func") else setOf("func")
         is GoVarDeclaration -> if (element.parent is GoFile) setOf("var") else setOf("local-var")
+        is GoVarSpec -> if (element.parent is GoVarDeclaration && element.parent.parent is GoFile) setOf("var") else setOf("local-var")
         is GoGoStatement -> setOf("go-statement")
         is GoConstDeclaration -> setOf("const")
         is GoTypeDeclaration -> setOf("type")

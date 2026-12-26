@@ -5,15 +5,24 @@ import com.goide.psi.GoFunctionOrMethodDeclaration
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfoFilter
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
+import dev.sigo.plugin.project.SdkContext
+import dev.sigo.plugin.project.SigoFileClassifier
+import dev.sigo.plugin.project.SigoProjectService
 
 /**
- * Hides the Go plugin's "Missing function body" error on functions a SiGo
- * directive binds to an external symbol (`//sigo:extern`, `//sigo:linkage`,
- * `//sigo:linkname`). The Go plugin already accepts `//go:linkname` and
- * packages with assembly files; it can only be suppressed for whole checkers,
- * which would also hide its missing-return errors.
+ * Hides the Go plugin's "Missing function body" error on valid SiGo forward
+ * declarations:
+ * - Functions directly annotated with `//sigo:extern`, `//sigo:linkage`, or
+ *   `//sigo:linkname`.
+ * - Functions named by a file-scoped 2-arg `//sigo:extern <name> <sym>` or
+ *   `//go:linkname <name> <sym>` directive in the same file.
+ * - Functions in a package containing uppercase `.S` assembly sources (GoLand
+ *   only checks lowercase `.s`).
+ * - Body-less forward declarations in SiGo bare-metal packages (where bodies
+ *   may be provided by assembly, linker symbols, or compiler intrinsics).
  */
 class SigoMissingBodyFilter : HighlightInfoFilter {
     override fun accept(info: HighlightInfo, file: PsiFile?): Boolean {
@@ -24,7 +33,47 @@ class SigoMissingBodyFilter : HighlightInfoFilter {
         val function = PsiTreeUtil.getParentOfType(element, GoFunctionOrMethodDeclaration::class.java, false)
             ?: return true
         if (function.block != null) return true
-        return DirectivePlacement.directivesOf(function).none { it.name in BINDING_DIRECTIVES }
+
+        // 1. Direct directive attached above the function.
+        if (DirectivePlacement.directivesOf(function).any { it.name in BINDING_DIRECTIVES }) {
+            return false
+        }
+
+        // 2. File-scoped 2-arg directive (`//sigo:extern initGoroutine runtime.initGoroutine`, etc.).
+        val fnName = function.name
+        if (!fnName.isNullOrEmpty() && hasFileScopedBinding(file, fnName)) {
+            return false
+        }
+
+        // 3. Same directory contains uppercase `.S` assembly files or file belongs to a SiGo package.
+        val vFile = file.virtualFile
+        if (vFile != null && vFile.isValid) {
+            val dir = vFile.parent
+            if (dir != null && dir.isValid && dir.children.any { !it.isDirectory && it.name.endsWith(".S") }) {
+                return false
+            }
+            val svc = SigoProjectService.getInstance(file.project)
+            if (SigoFileClassifier.classify(vFile, svc.state.sdkRoot, svc.resolveHostGoRoot()) == SdkContext.SIGO) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private fun hasFileScopedBinding(file: GoFile, fnName: String): Boolean {
+        val contents = file.viewProvider.contents
+        if (!contents.contains(fnName)) return false
+        if (!contents.contains(":extern") && !contents.contains(":linkname") && !contents.contains(":linkage")) {
+            return false
+        }
+        for (comment in PsiTreeUtil.findChildrenOfType(file, PsiComment::class.java)) {
+            val dir = DirectiveComment.parse(comment) ?: continue
+            if (dir.name in BINDING_DIRECTIVES && dir.args.size >= 2 && dir.args[0] == fnName) {
+                return true
+            }
+        }
+        return false
     }
 
     companion object {

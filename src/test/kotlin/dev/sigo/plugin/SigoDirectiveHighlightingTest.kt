@@ -57,15 +57,54 @@ class SigoDirectiveHighlightingTest : BasePlatformTestCase() {
             """
             package main
 
+            //sigo:extern initGoroutine runtime.initGoroutine
+            //go:export schedule runtime.schedule
+
+            var (
+                //go:export gcSTWRequested runtime.gcSTWRequested
+                gcSTWRequested uint32
+            )
+
             //sigo:extern memcpy
             func memcpy(dst, src uintptr, n uint32)
 
             //sigo:linkage weak
             func hook()
 
+            func initGoroutine()
+
+            func schedule() {}
+
             func <error descr="Missing function body">missing</error>()
             """.trimIndent(),
         )
+        myFixture.checkHighlighting(true, false, true)
+    }
+
+    fun testForwardDeclarationsAllowedInSigoPackagesAndWithAsmSiblings() {
+        myFixture.addFileToProject("rt/aliases.S", ".text\n")
+        val sched = myFixture.addFileToProject(
+            "rt/scheduler.go",
+            """
+            package runtime
+
+            func initGoroutine()
+            func gosched()
+            """.trimIndent(),
+        )
+        myFixture.configureFromExistingVirtualFile(sched.virtualFile)
+        myFixture.checkHighlighting(false, false, false)
+
+        myFixture.addFileToProject("fw/go.mod", "module example.com/fw\nrequire pkg.si-go.dev/chip v0.1.0\n")
+        val fwd = myFixture.addFileToProject(
+            "fw/forward.go",
+            """
+            package fw
+
+            func forwardDecl()
+            """.trimIndent(),
+        )
+        myFixture.configureFromExistingVirtualFile(fwd.virtualFile)
         myFixture.checkHighlighting(false, false, false)
     }
 

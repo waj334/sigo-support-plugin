@@ -35,14 +35,14 @@
         "sigo",
         "go"
       ],
-      "syntax": "[LinkName]",
+      "syntax": "[LocalName] [LinkName]",
       "minArgs": 0,
-      "maxArgs": 1,
+      "maxArgs": 2,
       "appliesTo": [
         "func",
         "var"
       ],
-      "doc": "Exports the symbol with external linkage under LinkName, or under its Go name if LinkName is omitted."
+      "doc": "Exports the symbol with external linkage under LinkName (or its Go name if omitted). Supports both attached and file-scoped two-argument LocalName LinkName forms."
     },
     {
       "name": "extern",
@@ -50,14 +50,14 @@
         "sigo",
         "go"
       ],
-      "syntax": "\u003cLinkName\u003e",
+      "syntax": "[LocalName] \u003cLinkName\u003e",
       "minArgs": 1,
-      "maxArgs": 1,
+      "maxArgs": 2,
       "appliesTo": [
         "bodyless-func",
         "var"
       ],
-      "doc": "Binds a body-less Go declaration to the external C or assembly symbol \u003cLinkName\u003e."
+      "doc": "Binds a body-less Go declaration to the external C or assembly symbol \u003cLinkName\u003e. Supports both attached and file-scoped two-argument LocalName LinkName forms."
     },
     {
       "name": "linkname",
@@ -65,14 +65,14 @@
         "sigo",
         "go"
       ],
-      "syntax": "\u003cLinkName\u003e",
+      "syntax": "[LocalName] \u003cLinkName\u003e",
       "minArgs": 1,
-      "maxArgs": 1,
+      "maxArgs": 2,
       "appliesTo": [
         "func",
         "var"
       ],
-      "doc": "Emits the symbol under \u003cLinkName\u003e instead of its Go name."
+      "doc": "Emits or binds the symbol under \u003cLinkName\u003e instead of its Go name."
     },
     {
       "name": "linkage",

@@ -5,6 +5,7 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.psi.tree.IElementType
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.sigo.plugin.asm.SigoAsmDocumentationProvider
 import dev.sigo.plugin.asm.SigoAsmFileType
 import dev.sigo.plugin.asm.SigoAsmFileTypeOverrider
 import dev.sigo.plugin.asm.SigoAsmGotoDeclarationHandler
@@ -505,6 +506,110 @@ class SigoAsmTest : BasePlatformTestCase() {
             "Expected multicore.go //sigo:extern usage of runtime.exec, got: ${execRefs.map { it.element.containingFile.name to it.element.text }}",
             execRefs.any { it.element.containingFile.name == "multicore.go" && it.canonicalText == "runtime.exec" },
         )
+    }
+
+    fun testHoverDocumentationAndCtrlHoverReferencesInAsmAndInlineAsm() {
+        myFixture.addFileToProject(
+            "runtime/multicore.go",
+            """
+            package runtime
+
+            // currentCPUSlot returns a pointer to the calling CPU core's cpuSlot.
+            //
+            //go:export currentCPUSlot runtime.currentCPUSlot
+            func currentCPUSlot() uintptr { return 0 }
+            """.trimIndent(),
+        )
+
+        val asmFile = myFixture.configureByText(
+            "goroutine.S",
+            """
+            // Offsets in runtime.cpuSlot
+            .equ CPU_CURRENT_OFFSET, 0
+            .equ CPU_LAST_OFFSET, 4
+
+            // PendSvHandler switches goroutines on Cortex-M.
+            .global PendSvHandler
+            .thumb_func
+            PendSvHandler:
+                ldr  r3, [r1, #CPU_LAST_OFFSET]
+                bl   runtime.currentCPUSlot
+                beq  .Ldone
+            .Ldone:
+                bx   lr
+            """.trimIndent(),
+        )
+
+        // 1. Ctrl+Hover PsiReference on Go symbol -> resolves to GoFunctionDeclaration + native Go quick-nav/doc
+        val goCallOffset = asmFile.text.indexOf("runtime.currentCPUSlot")
+        val goRef = asmFile.findReferenceAt(goCallOffset)
+        assertNotNull("Expected PsiReference for Ctrl+Hover underline on runtime.currentCPUSlot", goRef)
+        val goTarget = goRef!!.resolve()
+        assertTrue("Expected GoFunctionDeclaration, got: $goTarget", goTarget is com.goide.psi.GoFunctionDeclaration)
+        val goDocProvider = com.intellij.codeInsight.documentation.DocumentationManager.getProviderFromElement(
+            goTarget,
+            asmFile.findElementAt(goCallOffset),
+        )
+        val goQuickNav = goDocProvider.getQuickNavigateInfo(goTarget, asmFile.findElementAt(goCallOffset))
+        assertTrue("Expected Go signature in Ctrl+Hover tooltip, got: $goQuickNav", goQuickNav?.contains("currentCPUSlot") == true)
+        val goDocHtml = goDocProvider.generateDoc(goTarget, asmFile.findElementAt(goCallOffset))
+        assertTrue("Expected Go doc comment on hover, got: $goDocHtml", goDocHtml?.contains("calling CPU core") == true)
+
+        // 2. Ctrl+Hover PsiReference on .equ constant -> shows .equ line + group comment block on hover
+        val constUsageOffset = asmFile.text.lastIndexOf("CPU_LAST_OFFSET")
+        val constRef = asmFile.findReferenceAt(constUsageOffset)
+        assertNotNull("Expected PsiReference on CPU_LAST_OFFSET usage", constRef)
+        val constTarget = constRef!!.resolve()
+        assertNotNull("Expected CPU_LAST_OFFSET target", constTarget)
+        val asmDoc = SigoAsmDocumentationProvider()
+        val constQuickNav = asmDoc.getQuickNavigateInfo(constTarget, asmFile.findElementAt(constUsageOffset))
+        assertTrue("Expected .equ line in quick nav, got: $constQuickNav", constQuickNav?.contains(".equ CPU_LAST_OFFSET, 4") == true)
+        val constHtml = asmDoc.generateDoc(constTarget, asmFile.findElementAt(constUsageOffset))
+        assertTrue("Expected leading group comment in constant doc, got: $constHtml", constHtml?.contains("Offsets in runtime.cpuSlot") == true)
+
+        // Constant definition itself must not carry a self-referencing PsiReference
+        assertNull(asmFile.findReferenceAt(asmFile.text.indexOf("CPU_LAST_OFFSET")))
+
+        // 3. Label doc includes preceding .global/.thumb_func attributes and leading comment
+        val labelOffset = asmFile.text.indexOf("PendSvHandler:")
+        val labelLeaf = asmFile.findElementAt(labelOffset)!!
+        val labelHtml = asmDoc.generateDoc(labelLeaf, labelLeaf)
+        assertTrue("Expected leading comment in label doc, got: $labelHtml", labelHtml?.contains("switches goroutines on Cortex-M") == true)
+        assertTrue("Expected .thumb_func in label doc, got: $labelHtml", labelHtml?.contains(".thumb_func") == true)
+
+        // 4. Directive hover doc
+        val dirLeaf = asmFile.findElementAt(asmFile.text.indexOf(".thumb_func"))!!
+        val dirHtml = asmDoc.generateDoc(dirLeaf, dirLeaf)
+        assertTrue("Expected Thumb documentation for .thumb_func, got: $dirHtml", dirHtml?.contains("Thumb") == true)
+
+        // 5. Inline assembly {{dst}} placeholder has PsiReference + hover doc showing constraint expression
+        val goFile = myFixture.configureByText(
+            "inline_doc.go",
+            """
+            package main
+
+            import "asm"
+
+            func readPrimask() uint32 {
+                var mask uint32
+                asm.Inline(`mrs {{dst}}, primask`, asm.Out(asm.Alias("dst"), &mask))
+                return mask
+            }
+            """.trimIndent(),
+        )
+        val lit = com.intellij.psi.util.PsiTreeUtil.findChildrenOfType(goFile, com.goide.psi.GoStringLiteral::class.java)
+            .first { "mrs" in it.text }
+        val injectedFile = InjectedLanguageManager.getInstance(project).getInjectedPsiFiles(lit)!!.first().first
+        val phOffset = injectedFile.text.indexOf("{{dst}}") + 2
+        val phRef = injectedFile.findReferenceAt(phOffset)
+        assertNotNull("Expected PsiReference on {{dst}}", phRef)
+        val phTarget = phRef!!.resolve()
+        assertNotNull("Expected resolved alias target", phTarget)
+        val phLeaf = injectedFile.findElementAt(phOffset)
+        val phQuickNav = asmDoc.getQuickNavigateInfo(phTarget, phLeaf)
+        assertTrue("Expected constraint expression in tooltip, got: $phQuickNav", phQuickNav?.contains("asm.Out") == true)
+        val phDocHtml = asmDoc.generateDoc(phTarget, phLeaf)
+        assertTrue("Expected constraint expression in hover doc, got: $phDocHtml", phDocHtml?.contains("asm.Out") == true)
     }
 
     private fun tokenize(text: String): List<Pair<IElementType, String>> {

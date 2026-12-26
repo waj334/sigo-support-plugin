@@ -204,7 +204,8 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
             // Skip `.equ NAME, ...` / `#define NAME ...` definition sites when searching for usages of another target.
             if (isConstantDefAt(leaves, i)) continue
             if (seen != null && !seen.add(realPath to leaf.textOffset)) continue
-            if (!consumer.process(SigoAsmPsiReference(leaf, target))) return false
+            val host = leaf.parent as? SigoAsmRefElement ?: leaf
+            if (!consumer.process(SigoAsmPsiReference(host, target))) return false
         }
         return true
     }
@@ -237,7 +238,8 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
             val matches = (isFwd && off in (prevLabelOffset + 1) until targetOffset) ||
                 (isBwd && off in (targetOffset + 1) until nextLabelOffset)
             if (matches) {
-                if (!consumer.process(SigoAsmPsiReference(leaf, target))) return
+                val host = leaf.parent as? SigoAsmRefElement ?: leaf
+                if (!consumer.process(SigoAsmPsiReference(host, target))) return
             }
         }
     }
@@ -280,9 +282,10 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
 class SigoAsmFindUsagesHandlerFactory : FindUsagesHandlerFactory() {
     override fun canFindUsages(element: PsiElement): Boolean {
         if (element.containingFile !is SigoAsmFile) return false
-        val type = element.node?.elementType ?: return false
+        val leaf = if (element is SigoAsmRefElement) element.firstChild ?: element else element
+        val type = leaf.node?.elementType ?: return false
         return type == SigoAsmTokenTypes.LABEL_DEF ||
-            (type == SigoAsmTokenTypes.IDENTIFIER && isAsmConstantDefinition(element))
+            (type == SigoAsmTokenTypes.IDENTIFIER && isAsmConstantDefinition(leaf))
     }
 
     override fun createFindUsagesHandler(element: PsiElement, forHighlightUsages: Boolean): FindUsagesHandler =
@@ -381,7 +384,7 @@ private fun collectDirectiveSymbols(
     }
 }
 
-private fun isAsmConstantDefinition(element: PsiElement): Boolean {
+internal fun isAsmConstantDefinition(element: PsiElement): Boolean {
     val file = element.containingFile as? SigoAsmFile ?: return false
     val leaves = mutableListOf<PsiElement>()
     SigoAsmGotoDeclarationHandler.collectLeaves(file, leaves)

@@ -42,6 +42,7 @@ object SigoAsmTokenTypes {
     val OPERATOR = SigoAsmTokenType("OPERATOR")
 
     val LABEL_ELEMENT = SigoAsmElementType("LABEL_ELEMENT")
+    val REF_ELEMENT = SigoAsmElementType("REF_ELEMENT")
 
     val COMMENTS: TokenSet = TokenSet.create(LINE_COMMENT, BLOCK_COMMENT)
     val STRINGS: TokenSet = TokenSet.create(STRING)

@@ -62,7 +62,9 @@ class SigoDirectiveInspection : LocalInspectionTool() {
         }
 
         val count = directive.args.size
-        if (count < info.minArgs || (info.maxArgs >= 0 && count > info.maxArgs)) {
+        val supportsTwoArgForm = info.name in TWO_ARG_SYMBOL_DIRECTIVES
+        val effectiveMaxArgs = if (supportsTwoArgForm && info.maxArgs in 0..1) 2 else info.maxArgs
+        if (count < info.minArgs || (effectiveMaxArgs >= 0 && count > effectiveMaxArgs)) {
             holder.registerProblem(
                 comment,
                 SigoBundle.message("inspection.directive.args", "${directive.prefix}:${info.name}", info.syntax.ifEmpty { "-" }),
@@ -70,7 +72,9 @@ class SigoDirectiveInspection : LocalInspectionTool() {
             )
         }
 
-        if ("file" in info.appliesTo) return
+        // 2-arg `<LocalName> <LinkName>` forms (e.g. `//sigo:extern initGoroutine runtime.initGoroutine`,
+        // `//go:export schedule runtime.schedule`) bind by name and may appear detached at file scope.
+        if ("file" in info.appliesTo || (supportsTwoArgForm && count == 2)) return
         val target = DirectivePlacement.target(comment)
         val kinds = DirectivePlacement.kinds(target)
         if (target == null) {
@@ -101,5 +105,9 @@ class SigoDirectiveInspection : LocalInspectionTool() {
                 )
             }
         }
+    }
+
+    companion object {
+        private val TWO_ARG_SYMBOL_DIRECTIVES = setOf("export", "extern", "linkname")
     }
 }
