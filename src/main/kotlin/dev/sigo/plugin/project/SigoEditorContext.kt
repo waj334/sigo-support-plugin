@@ -107,15 +107,15 @@ class SigoEditorContextManager(
         synchronized(lock) {
             pendingJob?.cancel()
             pendingJob = scope.launch {
-                val (fileContext, focusedPath) = readAction {
-                    if (project.isDisposed || !file.isValid) return@readAction null to null
+                val (fileContext, focusedPath, fileName) = readAction {
+                    if (project.isDisposed || !file.isValid) return@readAction Triple(null, null, null)
                     val ctx = SigoFileClassifier.classifyWithTarget(
                         file = file,
                         sdkRoot = svc.state.sdkRoot,
                         hostGoRoot = svc.resolveHostGoRoot(),
                     )
                     val path = runCatching { file.toNioPath().toAbsolutePath().normalize() }.getOrNull()
-                    ctx to path
+                    Triple(ctx, path, file.name)
                 }
                 if (fileContext == null) return@launch
 
@@ -123,7 +123,11 @@ class SigoEditorContextManager(
                     SdkContext.HOST -> svc.activeContext != SdkContext.HOST
                     SdkContext.SIGO -> {
                         val tf = fileContext.targetFile
-                        svc.activeContext != SdkContext.SIGO || (tf != null && !svc.isSameActiveTarget(tf, focusedPath))
+                        if (tf != null) {
+                            svc.activeContext != SdkContext.SIGO || !svc.isSameActiveTarget(tf, focusedPath)
+                        } else {
+                            svc.needsInferredTargetSwitch(fileContext.packagePath, fileName)
+                        }
                     }
                 }
                 if (!needsSwitch) return@launch
@@ -140,7 +144,7 @@ class SigoEditorContextManager(
                             if (tf != null) {
                                 svc.activateTargetForFile(tf, focusedPath)
                             } else {
-                                svc.applyContext(SdkContext.SIGO)
+                                svc.activateInferredTargetForFile(fileContext.packagePath, fileName)
                             }
                         }
                     }

@@ -33,7 +33,8 @@ internal object SigoProjectDetector {
 
     private fun isSigoRoot(dir: VirtualFile): Boolean {
         if (TARGET_FILE_NAMES.any { dir.findChild(it) != null }) return true
+        if (dir.findChild("src")?.findChild("index.yaml") != null) return true
         val goMod = dir.findChild("go.mod") ?: return false
-        return runCatching { VfsUtilCore.loadText(goMod).contains(CHIP_MODULE) }.getOrDefault(false)
+        return SigoFileClassifier.isSigoGoMod(goMod)
     }
 }

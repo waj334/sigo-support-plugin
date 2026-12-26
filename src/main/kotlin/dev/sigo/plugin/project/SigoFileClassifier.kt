@@ -29,11 +29,17 @@ enum class SdkMode(val id: String) {
     }
 }
 
-/** Classification of a focused editor file, including its nearest `target.yaml` if any. */
+/** Classification of a focused editor file, including its nearest `target.yaml` or Go package path. */
 data class FileContext(
     val context: SdkContext,
     /** Nearest `target.yaml` / `target.yml` governing this file, or null for library/stdlib/host files. */
     val targetFile: Path? = null,
+    /**
+     * Go package import path of the focused file when no `target.yaml` governs it
+     * (e.g. `pkg.si-go.dev/chip/arm/cortexm`, `pkg.si-go.dev/board/adafruit/featherm0`,
+     * or `runtime`), used to infer a compatible CPU target.
+     */
+    val packagePath: String? = null,
 )
 
 /**
@@ -68,26 +74,48 @@ internal object SigoFileClassifier {
             val parent = file.parent
             val target = parent?.let(::findTargetFile)
             if (target != null) return FileContext(SdkContext.SIGO, toNioPathOrNull(target))
-            return FileContext(if (isSigoGoMod(file)) SdkContext.SIGO else SdkContext.HOST)
+            val text = loadText(file)
+            return if (text != null && isSigoGoModText(text)) {
+                FileContext(SdkContext.SIGO, packagePath = parseModulePath(text))
+            } else {
+                FileContext(SdkContext.HOST)
+            }
         }
-        if (!name.endsWith(".go", ignoreCase = true)) return null
+        if (!isSourceFile(name)) return null
 
         val filePath = toNioPathOrNull(file)
         if (filePath != null) {
-            if (isUnder(filePath, sdkRoot)) return FileContext(SdkContext.SIGO)
+            if (isUnder(filePath, sdkRoot)) {
+                return FileContext(SdkContext.SIGO, packagePath = stdlibPackagePath(filePath, sdkRoot))
+            }
             if (isUnder(filePath, hostGoRoot)) return FileContext(SdkContext.HOST)
         }
 
+        val relSegments = mutableListOf<String>()
         var dir: VirtualFile? = file.parent
         while (dir != null) {
             val target = findTargetFile(dir)
             if (target != null) return FileContext(SdkContext.SIGO, toNioPathOrNull(target))
             // SiGo's own bare-metal stdlib/runtime lives under src/ next to src/index.yaml.
-            if (dir.name == "src" && dir.findChild("index.yaml") != null) return FileContext(SdkContext.SIGO)
+            if (dir.name == "src" && dir.findChild("index.yaml") != null) {
+                val pkg = relSegments.asReversed().joinToString("/").ifEmpty { null }
+                return FileContext(SdkContext.SIGO, packagePath = pkg)
+            }
             val goMod = dir.findChild("go.mod")
             if (goMod != null && !goMod.isDirectory) {
-                return FileContext(if (isSigoGoMod(goMod)) SdkContext.SIGO else SdkContext.HOST)
+                val text = loadText(goMod)
+                if (text != null && isSigoGoModText(text)) {
+                    val modPath = parseModulePath(text)
+                    val pkg = when {
+                        modPath == null -> null
+                        relSegments.isEmpty() -> modPath
+                        else -> "$modPath/${relSegments.asReversed().joinToString("/")}"
+                    }
+                    return FileContext(SdkContext.SIGO, packagePath = pkg)
+                }
+                return FileContext(SdkContext.HOST)
             }
+            relSegments += dir.name
             dir = dir.parent
         }
         return null
@@ -98,9 +126,33 @@ internal object SigoFileClassifier {
             dir.findChild(name)?.takeIf { !it.isDirectory }
         }
 
+    private fun isSourceFile(name: String): Boolean =
+        name.endsWith(".go", ignoreCase = true) || name.endsWith(".S") || name.endsWith(".s")
+
+    private fun loadText(file: VirtualFile): String? =
+        runCatching { VfsUtilCore.loadText(file) }.getOrNull()
+
     internal fun isSigoGoMod(goMod: VirtualFile): Boolean {
-        val text = runCatching { VfsUtilCore.loadText(goMod) }.getOrNull() ?: return false
+        val text = loadText(goMod) ?: return false
         return isSigoGoModText(text)
+    }
+
+    internal fun parseModulePath(goModText: String): String? {
+        for (rawLine in goModText.lineSequence()) {
+            val line = rawLine.substringBefore("//").trim()
+            if (line.startsWith("module ") || line.startsWith("module\t")) {
+                return line.removePrefix("module").trim().trim('"', '`').ifEmpty { null }
+            }
+        }
+        return null
+    }
+
+    private fun stdlibPackagePath(filePath: Path, sdkRootStr: String?): String? {
+        if (sdkRootStr.isNullOrBlank()) return null
+        val srcRoot = runCatching { Paths.get(sdkRootStr, "src").toAbsolutePath().normalize() }.getOrNull() ?: return null
+        val parent = filePath.parent ?: return null
+        if (!parent.startsWith(srcRoot) || parent == srcRoot) return null
+        return srcRoot.relativize(parent).toString().replace('\\', '/').ifEmpty { null }
     }
 
     /**

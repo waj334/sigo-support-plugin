@@ -21,9 +21,11 @@ import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.SigoNotifications
 import dev.sigo.plugin.lang.SigoDirectives
 import dev.sigo.plugin.yaml.SigoTargetSchemas
+import dev.sigo.plugin.sigoc.BoardSummary
 import dev.sigo.plugin.sigoc.IdeInfo
 import dev.sigo.plugin.sigoc.Sigoc
 import dev.sigo.plugin.sigoc.SigocException
+import dev.sigo.plugin.sigoc.TargetSummary
 import dev.sigo.plugin.target.SigoTarget
 import java.nio.file.Files
 import java.nio.file.Path
@@ -81,8 +83,14 @@ class SigoProjectService(private val project: Project) :
     private var lastInfo: IdeInfo? = null
 
     private data class TargetCacheKey(val configFile: String, val core: String)
+    private data class CpuCacheKey(val cpu: String, val float: String)
     private data class CachedIdeInfo(val mtimeMillis: Long, val info: IdeInfo)
+    private data class TargetCatalog(val targets: List<TargetSummary>, val boards: List<BoardSummary>)
     private val ideInfoCache = ConcurrentHashMap<TargetCacheKey, CachedIdeInfo>()
+    private val cpuIdeInfoCache = ConcurrentHashMap<CpuCacheKey, IdeInfo>()
+    private val catalogLock = Any()
+    @Volatile
+    private var targetCatalog: TargetCatalog? = null
     private val focusGeneration = AtomicLong()
 
     /** Whether GoLand's GOROOT and build tags currently hold SiGo's or the host Go's settings; null before first apply. */
@@ -126,6 +134,8 @@ class SigoProjectService(private val project: Project) :
                                         classified.targetFile,
                                         runCatching { focused.toNioPath().toAbsolutePath().normalize() }.getOrNull(),
                                     )
+                                classified?.context == SdkContext.SIGO ->
+                                    activateInferredTargetForFile(classified.packagePath, focused?.name)
                                 else -> applyContext(SdkContext.SIGO)
                             }
                         }
@@ -174,17 +184,39 @@ class SigoProjectService(private val project: Project) :
      * [quiet] reports only failures.
      */
     fun configure(target: SigoTarget? = activeTarget ?: defaultTarget(), quiet: Boolean = false) {
+        val focusedHint = if (target == null) currentFocusedPackageHint() else null
         object : Task.Backgroundable(project, SigoBundle.message("configure.progress"), true) {
             override fun run(indicator: ProgressIndicator) {
                 try {
-                    val result = resolve(target, indicator)
-                    ApplicationManager.getApplication().invokeLater({ apply(target, result, quiet) }, project.disposed)
+                    val effectiveTarget = target ?: inferInitialTarget(focusedHint?.first, focusedHint?.second)
+                    val result = resolve(effectiveTarget, indicator)
+                    ApplicationManager.getApplication().invokeLater({ apply(effectiveTarget, result, quiet) }, project.disposed)
                 } catch (e: SigocException) {
                     LOG.info("SiGo configuration failed", e)
                     SigoNotifications.error(project, SigoBundle.message("configure.failed", e.message.orEmpty()))
                 }
             }
         }.queue()
+    }
+
+    private fun currentFocusedPackageHint(): Pair<String?, String?>? = runCatching {
+        ApplicationManager.getApplication().runReadAction<Pair<String?, String?>?> {
+            if (project.isDisposed) return@runReadAction null
+            val file = FileEditorManager.getInstance(project).selectedFiles.firstOrNull() ?: return@runReadAction null
+            val classified = SigoFileClassifier.classifyWithTarget(
+                file = file,
+                sdkRoot = state.sdkRoot,
+                hostGoRoot = resolveHostGoRoot(),
+            )
+            if (classified?.context == SdkContext.SIGO) classified.packagePath to file.name else null
+        }
+    }.getOrNull()
+
+    private fun inferInitialTarget(packagePath: String?, fileName: String?): SigoTarget? {
+        val catalog = loadCatalog()
+        if (catalog.targets.isEmpty()) return null
+        return SigoTargetInference.inferTarget(packagePath, fileName, null, catalog.targets, catalog.boards)
+            ?: SigoTargetInference.pickDefaultTarget(catalog.targets)
     }
 
     private fun resolve(target: SigoTarget?, indicator: ProgressIndicator): IdeInfo {
@@ -235,18 +267,162 @@ class SigoProjectService(private val project: Project) :
     internal fun resetDoctorCheck() {
         doctorChecked = false
         ideInfoCache.clear()
+        cpuIdeInfoCache.clear()
+        synchronized(catalogLock) {
+            targetCatalog = null
+        }
+    }
+
+    internal fun setCatalogForTests(targets: List<TargetSummary>, boards: List<BoardSummary> = emptyList()) {
+        synchronized(catalogLock) {
+            targetCatalog = TargetCatalog(targets, boards)
+        }
+    }
+
+    private fun loadCatalog(): TargetCatalog {
+        targetCatalog?.let { return it }
+        synchronized(catalogLock) {
+            targetCatalog?.let { return it }
+            val dir = projectDir
+            val targets = try {
+                Sigoc.targets(dir)
+            } catch (e: SigocException) {
+                LOG.info("Loading sigoc targets for inference failed: ${e.message}")
+                emptyList()
+            }
+            val boards = if (targets.isEmpty()) {
+                emptyList()
+            } else {
+                try {
+                    Sigoc.boards(dir)
+                } catch (e: SigocException) {
+                    LOG.debug("Loading sigoc boards for inference failed: ${e.message}")
+                    emptyList()
+                }
+            }
+            val loaded = TargetCatalog(targets, boards)
+            if (targets.isNotEmpty()) {
+                targetCatalog = loaded
+            }
+            return loaded
+        }
     }
 
     internal fun cacheIdeInfo(target: SigoTarget?, info: IdeInfo) {
-        val cfg = target?.configFile?.takeIf { it.isNotBlank() } ?: return
-        val path = runCatching { Paths.get(cfg).toAbsolutePath().normalize() }.getOrNull() ?: return
-        val mtime = fileMtime(path) ?: return
-        val norm = path.toString()
-        val entry = CachedIdeInfo(mtime, info)
-        ideInfoCache[TargetCacheKey(norm, target.core.orEmpty())] = entry
-        if (info.core.isNotEmpty()) {
-            ideInfoCache[TargetCacheKey(norm, info.core)] = entry
+        if (target == null) return
+        val cfg = target.configFile?.takeIf { it.isNotBlank() }
+        if (cfg != null) {
+            val path = runCatching { Paths.get(cfg).toAbsolutePath().normalize() }.getOrNull() ?: return
+            val mtime = fileMtime(path) ?: return
+            val norm = path.toString()
+            val entry = CachedIdeInfo(mtime, info)
+            ideInfoCache[TargetCacheKey(norm, target.core.orEmpty())] = entry
+            if (info.core.isNotEmpty()) {
+                ideInfoCache[TargetCacheKey(norm, info.core)] = entry
+            }
+            return
         }
+        val cpu = target.cpu?.takeIf { it.isNotBlank() } ?: return
+        cpuIdeInfoCache[CpuCacheKey(cpu, target.float.orEmpty())] = info
+    }
+
+    internal fun lookupCachedCpuIdeInfo(cpu: String, float: String): IdeInfo? =
+        cpuIdeInfoCache[CpuCacheKey(cpu, float)]
+
+    /**
+     * Returns true when a SiGo file without a `target.yaml` (e.g. `chip/...`,
+     * `board/...`, `src/runtime/...`) requires switching SDK context or inferring
+     * a different CPU target.
+     */
+    internal fun needsInferredTargetSwitch(packagePath: String?, fileName: String?): Boolean {
+        if (activeContext != SdkContext.SIGO) return true
+        if (activeCpu == null) return true
+        val catalog = targetCatalog ?: return true
+        return SigoTargetInference.inferTarget(packagePath, fileName, activeCpu, catalog.targets, catalog.boards) != null
+    }
+
+    /**
+     * Activates a compatible SiGo CPU target inferred from [packagePath] and
+     * [fileName] (when no `target.yaml` governs the focused file). If the
+     * currently active CPU is already compatible, keeps it and only ensures
+     * [SdkContext.SIGO] is active. Call on the EDT.
+     */
+    internal fun activateInferredTargetForFile(packagePath: String?, fileName: String?) {
+        ApplicationManager.getApplication().assertIsDispatchThread()
+        if (project.isDisposed || !state.configured) return
+
+        val cachedCatalog = targetCatalog
+        if (cachedCatalog != null) {
+            val inferred = SigoTargetInference.inferTarget(
+                packagePath = packagePath,
+                fileName = fileName,
+                currentCpu = activeCpu,
+                targets = cachedCatalog.targets,
+                boards = cachedCatalog.boards,
+            )
+            if (inferred == null) {
+                applyContext(SdkContext.SIGO)
+                return
+            }
+            val cpu = inferred.cpu.orEmpty()
+            val floatMode = inferred.float.orEmpty()
+            lookupCachedCpuIdeInfo(cpu, floatMode)?.let { cachedInfo ->
+                apply(inferred, cachedInfo, quiet = true)
+                return
+            }
+            resolveCpuTargetInBackground(inferred)
+            return
+        }
+
+        // Catalog not loaded yet: switch to SiGo SDK immediately if already staged,
+        // then load the target/board catalog in the background to infer a CPU if needed.
+        if (activeContext != SdkContext.SIGO && !state.sdkRoot.isNullOrBlank()) {
+            applyContext(SdkContext.SIGO)
+        }
+        val generation = focusGeneration.incrementAndGet()
+        val currentCpuSnapshot = activeCpu
+        object : Task.Backgroundable(project, SigoBundle.message("configure.progress"), true) {
+            override fun run(indicator: ProgressIndicator) {
+                try {
+                    val catalog = loadCatalog()
+                    val inferred = SigoTargetInference.inferTarget(
+                        packagePath = packagePath,
+                        fileName = fileName,
+                        currentCpu = currentCpuSnapshot,
+                        targets = catalog.targets,
+                        boards = catalog.boards,
+                    ) ?: return
+                    val cpu = inferred.cpu.orEmpty()
+                    val floatMode = inferred.float.orEmpty()
+                    val info = lookupCachedCpuIdeInfo(cpu, floatMode) ?: resolve(inferred, indicator)
+                    ApplicationManager.getApplication().invokeLater({
+                        if (!project.isDisposed && sdkMode == SdkMode.AUTO && focusGeneration.get() == generation) {
+                            apply(inferred, info, quiet = true)
+                        }
+                    }, project.disposed)
+                } catch (e: SigocException) {
+                    LOG.info("Inferring SiGo target for $packagePath failed: ${e.message}")
+                }
+            }
+        }.queue()
+    }
+
+    private fun resolveCpuTargetInBackground(target: SigoTarget) {
+        val generation = focusGeneration.incrementAndGet()
+        object : Task.Backgroundable(project, SigoBundle.message("configure.progress"), true) {
+            override fun run(indicator: ProgressIndicator) {
+                try {
+                    val info = resolve(target, indicator)
+                    ApplicationManager.getApplication().invokeLater({
+                        if (!project.isDisposed && sdkMode == SdkMode.AUTO && focusGeneration.get() == generation) {
+                            apply(target, info, quiet = true)
+                        }
+                    }, project.disposed)
+                } catch (e: SigocException) {
+                    LOG.info("Auto-switching inferred SiGo CPU target to ${target.cpu} failed: ${e.message}")
+                }
+            }
+        }.queue()
     }
 
     internal fun lookupCachedIdeInfo(targetFile: Path, core: String = ""): IdeInfo? {

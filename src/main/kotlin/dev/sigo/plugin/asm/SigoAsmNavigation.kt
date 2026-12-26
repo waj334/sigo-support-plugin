@@ -11,6 +11,7 @@ import com.intellij.lang.cacheBuilder.WordsScanner
 import com.intellij.lang.findUsages.FindUsagesProvider
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
@@ -255,23 +256,31 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         val seenFiles = HashSet<PsiFile>()
         if (exclude != null) seenFiles += exclude
 
-        val scope = GlobalSearchScope.allScope(project)
         val helper = PsiSearchHelper.getInstance(project)
-        helper.processAllFilesWithWord(searchWord, scope, { psiFile ->
-            if (psiFile is SigoAsmFile && seenFiles.add(psiFile)) {
-                found.addAll(findDefinitionsInAsmFile(psiFile, symbol))
-            }
-            true
-        }, true)
+        fun searchScope(scope: GlobalSearchScope) {
+            helper.processAllFilesWithWord(searchWord, scope, { psiFile ->
+                ProgressManager.checkCanceled()
+                if (psiFile is SigoAsmFile && seenFiles.add(psiFile) && psiFile.viewProvider.contents.contains(symbol)) {
+                    found.addAll(findDefinitionsInAsmFile(psiFile, symbol))
+                }
+                true
+            }, true)
+        }
+
+        val projectScope = GlobalSearchScope.projectScope(project)
+        searchScope(projectScope)
+        if (found.isEmpty()) {
+            searchScope(GlobalSearchScope.allScope(project))
+        }
 
         // Fallback for light test fixtures / newly created files where word index hasn't scanned yet.
         if (found.isEmpty()) {
             val psiManager = PsiManager.getInstance(project)
-            val projectScope = GlobalSearchScope.projectScope(project)
             for (ext in listOf("S", "s")) {
                 for (vf in FilenameIndex.getAllFilesByExt(project, ext, projectScope)) {
+                    ProgressManager.checkCanceled()
                     val psiFile = psiManager.findFile(vf) as? SigoAsmFile ?: continue
-                    if (seenFiles.add(psiFile)) {
+                    if (seenFiles.add(psiFile) && psiFile.viewProvider.contents.contains(symbol)) {
                         found.addAll(findDefinitionsInAsmFile(psiFile, symbol))
                     }
                 }
@@ -282,55 +291,72 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
 
     private fun findGoDefinitions(project: Project, symbol: String): List<PsiElement> {
         val searchWord = wordForIndex(symbol) ?: return emptyList()
-        val scope = GlobalSearchScope.allScope(project)
+        val projectMatches = findGoDefinitionsInScope(project, symbol, searchWord, GlobalSearchScope.projectScope(project))
+        if (projectMatches.isNotEmpty()) return projectMatches
+        return findGoDefinitionsInScope(project, symbol, searchWord, GlobalSearchScope.allScope(project))
+    }
+
+    private fun findGoDefinitionsInScope(
+        project: Project,
+        symbol: String,
+        searchWord: String,
+        scope: GlobalSearchScope,
+    ): List<PsiElement> {
         val helper = PsiSearchHelper.getInstance(project)
-
-        val candidateFiles = LinkedHashSet<GoFile>()
-        helper.processAllFilesWithWord(searchWord, scope, { psiFile ->
-            if (psiFile is GoFile) candidateFiles += psiFile
-            true
-        }, true)
-        helper.processAllFilesWithWordInComments(searchWord, scope) { psiFile ->
-            if (psiFile is GoFile) candidateFiles += psiFile
-            true
-        }
-
         val dotIndex = symbol.lastIndexOf('.')
         val wantPkg = if (dotIndex > 0) symbol.substring(0, dotIndex) else null
         val wantShortName = if (dotIndex > 0) symbol.substring(dotIndex + 1) else symbol
 
         val directiveMatches = mutableListOf<PsiElement>()
         val directMatches = mutableListOf<PsiElement>()
+        val checkedDirect = HashSet<GoFile>()
+        val checkedDirectives = HashSet<GoFile>()
 
-        for (goFile in candidateFiles) {
-            // 1. Check `//sigo:export`, `//go:export`, `//sigo:linkname`, `//go:linkname`, `//sigo:interrupt`
-            for (comment in PsiTreeUtil.findChildrenOfType(goFile, PsiComment::class.java)) {
-                val dir = DirectiveComment.parse(comment) ?: continue
-                if (dir.name !in EXPORT_DIRECTIVES) continue
-                val attached = DirectivePlacement.target(comment)
-                val targetDecl = when {
-                    attached != null -> unwrapGoDecl(attached)
-                    dir.args.size >= 2 -> findLocalGoDecl(goFile, dir.args[0])
-                    else -> null
-                } ?: continue
-                if (directiveExportsSymbol(dir, targetDecl, goFile, symbol)) {
-                    directiveMatches += targetDecl
-                }
-            }
-
-            // 2. Check Go package-level func/var matching `<pkg>.<name>`
-            if (wantPkg != null && packageMatches(goFile, wantPkg)) {
-                for (fn in goFile.functions) {
-                    if (fn.name == wantShortName && fn.block != null) {
-                        directMatches += fn
+        // 1. Direct Go package-level func/var matching `<pkg>.<name>` (stub-backed, avoids AST parsing).
+        if (wantPkg != null) {
+            helper.processAllFilesWithWord(wantShortName, scope, { psiFile ->
+                ProgressManager.checkCanceled()
+                if (psiFile is GoFile && checkedDirect.add(psiFile) && packageMatches(psiFile, wantPkg)) {
+                    for (fn in psiFile.functions) {
+                        if (fn.name == wantShortName && fn.block != null) {
+                            directMatches += fn
+                        }
+                    }
+                    for (v in psiFile.vars) {
+                        if (v.name == wantShortName) {
+                            directMatches += v
+                        }
                     }
                 }
-                for (v in goFile.vars) {
-                    if (v.name == wantShortName) {
-                        directMatches += v
+                true
+            }, true)
+        }
+
+        // 2. Explicit `//go:export`, `//sigo:export`, `//go:linkname`, `//sigo:linkname`, `//sigo:interrupt`.
+        //    Pre-filter raw text before touching PSI comments so unrelated stdlib files aren't parsed.
+        helper.processAllFilesWithWordInComments(searchWord, scope) { psiFile ->
+            ProgressManager.checkCanceled()
+            if (psiFile is GoFile && checkedDirectives.add(psiFile)) {
+                val text = psiFile.viewProvider.contents
+                if (text.contains(symbol) &&
+                    (text.contains(":export") || text.contains(":linkname") || text.contains(":interrupt"))
+                ) {
+                    for (comment in PsiTreeUtil.findChildrenOfType(psiFile, PsiComment::class.java)) {
+                        val dir = DirectiveComment.parse(comment) ?: continue
+                        if (dir.name !in EXPORT_DIRECTIVES) continue
+                        val attached = DirectivePlacement.target(comment)
+                        val targetDecl = when {
+                            attached != null -> unwrapGoDecl(attached)
+                            dir.args.size >= 2 -> findLocalGoDecl(psiFile, dir.args[0])
+                            else -> null
+                        } ?: continue
+                        if (directiveExportsSymbol(dir, targetDecl, psiFile, symbol)) {
+                            directiveMatches += targetDecl
+                        }
                     }
                 }
             }
+            true
         }
 
         // Prefer explicit export directives first, then direct package.symbol matches.
