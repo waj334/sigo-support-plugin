@@ -77,7 +77,10 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
         }
 
         // 3. Symbol reference (label, constant, cross-file asm label, or Go function/var)
+        //    Do not navigate from a constant's own declaration site (`.equ NAME, ...`) so
+        //    Ctrl+Click on the declaration opens Show Usages instead.
         if (type != SigoAsmTokenTypes.IDENTIFIER) return null
+        if (element.parent is SigoAsmConstDefElement) return null
         val symbol = element.text.trim()
         if (symbol.isEmpty()) return null
 
@@ -207,11 +210,12 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
 
     private fun findNumericLabel(file: SigoAsmFile, labelText: String, fromOffset: Int, forward: Boolean): PsiElement? {
         val labels = collectTokens(file, SigoAsmTokenTypes.LABEL_DEF).filter { it.text == labelText }
-        return if (forward) {
+        val match = if (forward) {
             labels.firstOrNull { it.textOffset > fromOffset }
         } else {
             labels.lastOrNull { it.textOffset < fromOffset }
-        }
+        } ?: return null
+        return match.parent as? SigoAsmLabelElement ?: match
     }
 
     private fun findDefinitionsInAsmFile(file: SigoAsmFile, symbol: String): List<PsiElement> {
@@ -224,14 +228,14 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
             val leaf = allLeaves[i]
             val type = leaf.node?.elementType ?: continue
             if (type == SigoAsmTokenTypes.LABEL_DEF && leaf.text == labelText) {
-                found += leaf
+                found += (leaf.parent as? SigoAsmLabelElement ?: leaf)
                 continue
             }
             // `.equ NAME, ...`, `.set NAME, ...`, `.literal NAME, ...`
             if (type == SigoAsmTokenTypes.DIRECTIVE && leaf.text.lowercase() in VALUE_DEF_DIRECTIVES) {
                 val next = nextNonWhitespace(allLeaves, i + 1)
                 if (next != null && next.node?.elementType == SigoAsmTokenTypes.IDENTIFIER && next.text == symbol) {
-                    found += next
+                    found += (next.parent as? SigoAsmConstDefElement ?: next)
                 }
                 continue
             }
@@ -239,7 +243,7 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
             if (type == SigoAsmTokenTypes.PREPROCESSOR && leaf.text.trimStart('#', ' ', '\t') == "define") {
                 val next = nextNonWhitespace(allLeaves, i + 1)
                 if (next != null && next.node?.elementType == SigoAsmTokenTypes.IDENTIFIER && next.text == symbol) {
-                    found += next
+                    found += (next.parent as? SigoAsmConstDefElement ?: next)
                 }
             }
         }
@@ -417,10 +421,16 @@ class SigoAsmGotoDeclarationHandler : GotoDeclarationHandler {
     private fun deduplicateTargets(targets: List<PsiElement>, project: Project): List<PsiElement> {
         if (targets.size <= 1) return targets
         val projectScope = GlobalSearchScope.projectScope(project)
-        val sorted = targets.sortedByDescending { el ->
-            val vf = el.containingFile?.virtualFile
-            vf != null && projectScope.contains(vf)
-        }
+        val sorted = targets.sortedWith(
+            compareByDescending<PsiElement> { el ->
+                val vf = el.containingFile?.virtualFile
+                vf != null && projectScope.contains(vf)
+            }.thenByDescending { el ->
+                val nio = el.containingFile?.virtualFile?.let { runCatching { it.toNioPath().toAbsolutePath().normalize() }.getOrNull() }
+                val real = nio?.let { runCatching { it.toRealPath() }.getOrNull() }
+                nio != null && nio == real
+            }
+        )
         val seenRealLocations = HashSet<Pair<Path, Int>>()
         val out = mutableListOf<PsiElement>()
         for (el in sorted) {
@@ -514,12 +524,17 @@ class SigoAsmFindUsagesProvider : FindUsagesProvider {
     )
 
     override fun canFindUsagesFor(psiElement: PsiElement): Boolean =
-        psiElement.node?.elementType == SigoAsmTokenTypes.LABEL_DEF ||
+        psiElement is SigoAsmLabelElement ||
+            psiElement is SigoAsmConstDefElement ||
+            psiElement.node?.elementType == SigoAsmTokenTypes.LABEL_DEF ||
             psiElement.node?.elementType == SigoAsmTokenTypes.IDENTIFIER
 
     override fun getHelpId(psiElement: PsiElement): String? = null
-    override fun getType(element: PsiElement): String =
-        if (element.node?.elementType == SigoAsmTokenTypes.LABEL_DEF) "label" else "symbol"
+    override fun getType(element: PsiElement): String = when {
+        element is SigoAsmLabelElement || element.node?.elementType == SigoAsmTokenTypes.LABEL_DEF -> "label"
+        element is SigoAsmConstDefElement -> "constant"
+        else -> "symbol"
+    }
 
     override fun getDescriptiveName(element: PsiElement): String = element.text.removeSuffix(":")
     override fun getNodeText(element: PsiElement, useFullName: Boolean): String = element.text.removeSuffix(":")

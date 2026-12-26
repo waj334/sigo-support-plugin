@@ -48,11 +48,14 @@ class SigoAsmUseScopeEnlarger : UseScopeEnlarger() {
                 SigoAsmFileType,
             )
         }
-        if (element.containingFile is SigoAsmFile && element.node?.elementType == SigoAsmTokenTypes.LABEL_DEF) {
-            val labelName = element.text.removeSuffix(":")
-            if (!labelName.startsWith(".L") && !labelName.all { it.isDigit() }) {
-                return GlobalSearchScope.allScope(project)
-            }
+        val asmLabel = when {
+            element is SigoAsmLabelElement -> element.name
+            element.containingFile is SigoAsmFile && element.node?.elementType == SigoAsmTokenTypes.LABEL_DEF ->
+                element.text.removeSuffix(":")
+            else -> null
+        }
+        if (asmLabel != null && !asmLabel.startsWith(".L") && !asmLabel.all { it.isDigit() }) {
+            return GlobalSearchScope.allScope(project)
         }
         return null
     }
@@ -86,17 +89,22 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
         }
 
         val asmFile = target.containingFile as? SigoAsmFile ?: return
-        val type = target.node?.elementType ?: return
+        val leaf = when (target) {
+            is SigoAsmLabelElement -> target.firstChild ?: return
+            is SigoAsmConstDefElement -> target.firstChild ?: return
+            else -> target
+        }
+        val type = leaf.node?.elementType ?: return
 
         // 2. Assembly label definition (`PendSvHandler:`, `.Lrestore:`, `1:`, `runtime.exec:`)
         if (type == SigoAsmTokenTypes.LABEL_DEF) {
-            val labelName = target.text.removeSuffix(":")
+            val labelName = leaf.text.removeSuffix(":")
             if (labelName.isEmpty()) return
             when {
                 labelName.all { it.isDigit() } ->
-                    findNumericLabelUsages(asmFile, labelName, target, consumer)
+                    findNumericLabelUsages(asmFile, labelName, target, leaf.textOffset, consumer)
                 labelName.startsWith(".L") ->
-                    findAsmUsagesInFile(asmFile, labelName, target, excludeOffset = target.textOffset, seen = null, consumer = consumer)
+                    findAsmUsagesInFile(asmFile, labelName, target, excludeOffset = leaf.textOffset, seen = null, consumer = consumer)
                 else -> {
                     val seen = HashSet<Pair<Path?, Int>>()
                     if (!findAsmSymbolUsages(project, labelName, target, scope, seen, consumer)) return
@@ -107,8 +115,8 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
         }
 
         // 3. Assembly `.equ` / `.set` / `.literal` / `#define` constant definition
-        if (type == SigoAsmTokenTypes.IDENTIFIER && isAsmConstantDefinition(target)) {
-            findAsmUsagesInFile(asmFile, target.text, target, excludeOffset = target.textOffset, seen = null, consumer = consumer)
+        if (type == SigoAsmTokenTypes.IDENTIFIER && (target is SigoAsmConstDefElement || isAsmConstantDefinition(leaf))) {
+            findAsmUsagesInFile(asmFile, leaf.text, target, excludeOffset = leaf.textOffset, seen = null, consumer = consumer)
         }
     }
 
@@ -214,12 +222,12 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
         file: SigoAsmFile,
         digits: String,
         target: PsiElement,
+        targetOffset: Int,
         consumer: Processor<in PsiReference>,
     ) {
         val leaves = mutableListOf<PsiElement>()
         SigoAsmGotoDeclarationHandler.collectLeaves(file, leaves)
         val labelText = "$digits:"
-        val targetOffset = target.textOffset
         val prevLabelOffset = leaves
             .filter { it.node?.elementType == SigoAsmTokenTypes.LABEL_DEF && it.text == labelText && it.textOffset < targetOffset }
             .maxOfOrNull { it.textOffset } ?: -1
@@ -282,6 +290,7 @@ class SigoAsmReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSear
 class SigoAsmFindUsagesHandlerFactory : FindUsagesHandlerFactory() {
     override fun canFindUsages(element: PsiElement): Boolean {
         if (element.containingFile !is SigoAsmFile) return false
+        if (element is SigoAsmLabelElement || element is SigoAsmConstDefElement) return true
         val leaf = if (element is SigoAsmRefElement) element.firstChild ?: element else element
         val type = leaf.node?.elementType ?: return false
         return type == SigoAsmTokenTypes.LABEL_DEF ||
@@ -385,6 +394,7 @@ private fun collectDirectiveSymbols(
 }
 
 internal fun isAsmConstantDefinition(element: PsiElement): Boolean {
+    if (element is SigoAsmConstDefElement || element.parent is SigoAsmConstDefElement) return true
     val file = element.containingFile as? SigoAsmFile ?: return false
     val leaves = mutableListOf<PsiElement>()
     SigoAsmGotoDeclarationHandler.collectLeaves(file, leaves)

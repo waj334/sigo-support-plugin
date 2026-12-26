@@ -518,6 +518,11 @@ class SigoAsmTest : BasePlatformTestCase() {
             //
             //go:export currentCPUSlot runtime.currentCPUSlot
             func currentCPUSlot() uintptr { return 0 }
+
+            // schedule selects the context PendSV should restore on the calling core.
+            //
+            //go:export schedule runtime.schedule
+            func schedule() bool { return false }
             """.trimIndent(),
         )
 
@@ -533,56 +538,107 @@ class SigoAsmTest : BasePlatformTestCase() {
             .thumb_func
             PendSvHandler:
                 ldr  r3, [r1, #CPU_LAST_OFFSET]
+                beq  .Lrun_scheduler
                 bl   runtime.currentCPUSlot
-                beq  .Ldone
-            .Ldone:
+
+            .Lrun_scheduler:
+                //------------------------------------------------------------------
+                // The outgoing context is now durable.
+                //------------------------------------------------------------------
+                bl   runtime.schedule
                 bx   lr
             """.trimIndent(),
         )
 
-        // 1. Ctrl+Hover PsiReference on Go symbol -> resolves to GoFunctionDeclaration + native Go quick-nav/doc
+        fun <T> computeInBgtRead(action: () -> T): T =
+            com.intellij.openapi.application.ReadAction.nonBlocking<T> { action() }
+                .submit(com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService())
+                .get()
+
+        // 1. Real IntelliJ Ctrl+Hover and Hover Doc on `bl runtime.schedule` and `bl runtime.currentCPUSlot`
+        val schedOffset = asmFile.text.indexOf("runtime.schedule") + 4
+        val schedCtrlData = computeInBgtRead {
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                .getCtrlMouseData(myFixture.editor, asmFile, schedOffset)
+        }
+        assertNotNull("Expected Ctrl+Hover data on runtime.schedule", schedCtrlData)
+        assertTrue("Expected runtime.schedule Ctrl+Hover to be navigatable", schedCtrlData!!.isNavigatable)
+        assertTrue("Expected underline range on runtime.schedule", schedCtrlData.ranges.isNotEmpty())
+        assertTrue("Expected Go signature in Ctrl+Hover hint, got: ${schedCtrlData.hintText}", schedCtrlData.hintText?.contains("schedule") == true)
+        assertEquals(
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2.GTDUOutcome.GTD,
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                .testGTDUOutcomeInNonBlockingReadAction(myFixture.editor, asmFile, schedOffset),
+        )
+        val schedDocTargets = computeInBgtRead {
+            com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
+                .getInstance(project).documentationTargets(myFixture.editor, asmFile, schedOffset)
+        }
+        assertTrue("Expected Hover DocumentationTarget for runtime.schedule", schedDocTargets.isNotEmpty())
+
         val goCallOffset = asmFile.text.indexOf("runtime.currentCPUSlot")
         val goRef = asmFile.findReferenceAt(goCallOffset)
         assertNotNull("Expected PsiReference for Ctrl+Hover underline on runtime.currentCPUSlot", goRef)
         val goTarget = goRef!!.resolve()
         assertTrue("Expected GoFunctionDeclaration, got: $goTarget", goTarget is com.goide.psi.GoFunctionDeclaration)
-        val goDocProvider = com.intellij.codeInsight.documentation.DocumentationManager.getProviderFromElement(
-            goTarget,
-            asmFile.findElementAt(goCallOffset),
-        )
-        val goQuickNav = goDocProvider.getQuickNavigateInfo(goTarget, asmFile.findElementAt(goCallOffset))
+        val goProviders = com.intellij.lang.LanguageDocumentation.INSTANCE.allForLanguage(goTarget!!.language)
+        val goQuickNav = goProviders.firstNotNullOfOrNull { it.getQuickNavigateInfo(goTarget, asmFile.findElementAt(goCallOffset)) }
         assertTrue("Expected Go signature in Ctrl+Hover tooltip, got: $goQuickNav", goQuickNav?.contains("currentCPUSlot") == true)
-        val goDocHtml = goDocProvider.generateDoc(goTarget, asmFile.findElementAt(goCallOffset))
+        val goDocHtml = goProviders.firstNotNullOfOrNull { it.generateDoc(goTarget, asmFile.findElementAt(goCallOffset)) }
         assertTrue("Expected Go doc comment on hover, got: $goDocHtml", goDocHtml?.contains("calling CPU core") == true)
 
-        // 2. Ctrl+Hover PsiReference on .equ constant -> shows .equ line + group comment block on hover
+        // 2. Real IntelliJ Ctrl+Hover, Show Usages (SU), and Hover Doc on `.Lrun_scheduler:` declaration
+        val runSchedDefOffset = asmFile.text.indexOf(".Lrun_scheduler:") + 3
+        val labelCtrlData = computeInBgtRead {
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                .getCtrlMouseData(myFixture.editor, asmFile, runSchedDefOffset)
+        }
+        assertNotNull("Expected Ctrl+Hover data on .Lrun_scheduler: declaration", labelCtrlData)
+        assertTrue("Expected underline range on .Lrun_scheduler:", labelCtrlData!!.ranges.isNotEmpty())
+        assertTrue("Expected label info in Ctrl+Hover hint, got: ${labelCtrlData.hintText}", labelCtrlData.hintText?.contains(".Lrun_scheduler") == true)
+        assertEquals(
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2.GTDUOutcome.SU,
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                .testGTDUOutcomeInNonBlockingReadAction(myFixture.editor, asmFile, runSchedDefOffset),
+        )
+        val labelDecl = asmFile.findElementAt(runSchedDefOffset)!!.parent
+        val labelUsages = com.intellij.psi.search.searches.ReferencesSearch.search(labelDecl).findAll()
+        assertEquals(listOf(".Lrun_scheduler"), labelUsages.map { it.element.text })
+        val asmDoc = SigoAsmDocumentationProvider()
+        val runSchedHtml = asmDoc.generateDoc(labelDecl, asmFile.findElementAt(runSchedDefOffset))
+        assertTrue("Expected following comment block in .Lrun_scheduler doc, got: $runSchedHtml", runSchedHtml?.contains("outgoing context is now durable") == true)
+
+        // 3. Ctrl+Hover PsiReference on .equ constant usage AND Show Usages on .equ constant declaration
+        val constDefOffset = asmFile.text.indexOf("CPU_LAST_OFFSET") + 2
+        assertNull("Constant definition itself must not carry a self-referencing PsiReference", asmFile.findReferenceAt(constDefOffset))
+        assertEquals(
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2.GTDUOutcome.SU,
+            com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
+                .testGTDUOutcomeInNonBlockingReadAction(myFixture.editor, asmFile, constDefOffset),
+        )
         val constUsageOffset = asmFile.text.lastIndexOf("CPU_LAST_OFFSET")
         val constRef = asmFile.findReferenceAt(constUsageOffset)
         assertNotNull("Expected PsiReference on CPU_LAST_OFFSET usage", constRef)
         val constTarget = constRef!!.resolve()
         assertNotNull("Expected CPU_LAST_OFFSET target", constTarget)
-        val asmDoc = SigoAsmDocumentationProvider()
         val constQuickNav = asmDoc.getQuickNavigateInfo(constTarget, asmFile.findElementAt(constUsageOffset))
         assertTrue("Expected .equ line in quick nav, got: $constQuickNav", constQuickNav?.contains(".equ CPU_LAST_OFFSET, 4") == true)
         val constHtml = asmDoc.generateDoc(constTarget, asmFile.findElementAt(constUsageOffset))
         assertTrue("Expected leading group comment in constant doc, got: $constHtml", constHtml?.contains("Offsets in runtime.cpuSlot") == true)
 
-        // Constant definition itself must not carry a self-referencing PsiReference
-        assertNull(asmFile.findReferenceAt(asmFile.text.indexOf("CPU_LAST_OFFSET")))
-
-        // 3. Label doc includes preceding .global/.thumb_func attributes and leading comment
+        // 4. Label doc includes preceding .global/.thumb_func attributes and leading comment
         val labelOffset = asmFile.text.indexOf("PendSvHandler:")
         val labelLeaf = asmFile.findElementAt(labelOffset)!!
         val labelHtml = asmDoc.generateDoc(labelLeaf, labelLeaf)
         assertTrue("Expected leading comment in label doc, got: $labelHtml", labelHtml?.contains("switches goroutines on Cortex-M") == true)
         assertTrue("Expected .thumb_func in label doc, got: $labelHtml", labelHtml?.contains(".thumb_func") == true)
 
-        // 4. Directive hover doc
+        // 5. Directive hover doc
         val dirLeaf = asmFile.findElementAt(asmFile.text.indexOf(".thumb_func"))!!
         val dirHtml = asmDoc.generateDoc(dirLeaf, dirLeaf)
         assertTrue("Expected Thumb documentation for .thumb_func, got: $dirHtml", dirHtml?.contains("Thumb") == true)
 
-        // 5. Inline assembly {{dst}} placeholder has PsiReference + hover doc showing constraint expression
+        // 6. Inline assembly {{dst}} placeholder has PsiReference + hover doc showing constraint expression
         val goFile = myFixture.configureByText(
             "inline_doc.go",
             """

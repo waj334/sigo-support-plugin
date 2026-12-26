@@ -2,6 +2,7 @@ package dev.sigo.plugin.asm
 
 import com.goide.psi.GoCallExpr
 import com.goide.psi.GoFile
+import com.intellij.lang.LanguageDocumentation
 import com.intellij.lang.documentation.AbstractDocumentationProvider
 import com.intellij.lang.documentation.DocumentationMarkup
 import com.intellij.lang.injection.InjectedLanguageManager
@@ -37,15 +38,37 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
         if (file !is SigoAsmFile || contextElement == null) return null
         val type = contextElement.node?.elementType ?: return null
         return when {
-            type == SigoAsmTokenTypes.LABEL_DEF -> contextElement
-            type == SigoAsmTokenTypes.DIRECTIVE && contextElement.text.lowercase() in DIRECTIVE_DOCS -> contextElement
-            type == SigoAsmTokenTypes.IDENTIFIER && isAsmConstantDefinition(contextElement) -> contextElement
+            type == SigoAsmTokenTypes.LABEL_DEF ->
+                contextElement.parent as? SigoAsmLabelElement ?: contextElement
+            contextElement.parent is SigoAsmConstDefElement ->
+                contextElement.parent
+            type == SigoAsmTokenTypes.DIRECTIVE && contextElement.text.lowercase() in DIRECTIVE_DOCS ->
+                contextElement
+            contextElement.parent is SigoAsmRefElement ->
+                // Resolve assembly references directly here so hover/Quick Doc gets the actual
+                // GoFunctionDeclaration / GoVarDefinition / SigoAsmLabelElement / SigoAsmConstDefElement
+                // instead of DocumentationTargetFinder stopping on PsiPolyVariantReference.element.
+                SigoAsmGotoDeclarationHandler.resolveAsmLeaf(contextElement, file).firstOrNull()
             else -> null
         }
     }
 
+    override fun generateHoverDoc(element: PsiElement, originalElement: PsiElement?): String? =
+        generateDoc(element, originalElement)
+
     override fun getQuickNavigateInfo(element: PsiElement?, originalElement: PsiElement?): String? {
         if (element == null) return null
+
+        // If a caller passed the SigoAsmRefElement itself, resolve and delegate.
+        if (element is SigoAsmRefElement) {
+            val resolved = resolveRef(element) ?: return null
+            val orig = originalElement ?: element
+            for (provider in LanguageDocumentation.INSTANCE.allForLanguage(resolved.language)) {
+                if (provider === this) continue
+                provider.getQuickNavigateInfo(resolved, orig)?.let { return it }
+            }
+            return getQuickNavigateInfo(resolved, orig)
+        }
 
         // Inline asm `{{alias}}` / `$N` placeholder resolved to a Go constraint argument
         inlinePlaceholderSummary(element, originalElement)?.let { return it.first }
@@ -70,6 +93,17 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
 
     override fun generateDoc(element: PsiElement?, originalElement: PsiElement?): String? {
         if (element == null) return null
+
+        // If a caller passed the SigoAsmRefElement itself, resolve and delegate to the target's provider.
+        if (element is SigoAsmRefElement) {
+            val resolved = resolveRef(element) ?: return null
+            val orig = originalElement ?: element
+            for (provider in LanguageDocumentation.INSTANCE.allForLanguage(resolved.language)) {
+                if (provider === this) continue
+                provider.generateDoc(resolved, orig)?.let { return it }
+            }
+            return generateDoc(resolved, orig)
+        }
 
         // 1. Inline asm placeholder (`{{alias}}` or `$N`)
         inlinePlaceholderSummary(element, originalElement)?.let { (_, html) -> return html }
@@ -98,11 +132,19 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
         return null
     }
 
+    private fun resolveRef(refElement: SigoAsmRefElement): PsiElement? {
+        val asmFile = refElement.containingFile as? SigoAsmFile ?: return null
+        val leaf = refElement.firstChild ?: return null
+        return SigoAsmGotoDeclarationHandler.resolveAsmLeaf(leaf, asmFile).firstOrNull()
+    }
+
     private fun formatLabelDoc(file: SigoAsmFile, labelLeaf: PsiElement): String {
         val text = file.text
         val lineNum = lineNumber(file, labelLeaf.textOffset)
         val attrs = precedingLabelAttributes(text, lineNum, labelLeaf.text.removeSuffix(":"))
-        val comment = leadingCommentBlock(text, lineNum - attrs.size)
+        val comment = leadingCommentBlock(text, lineNum - attrs.size).ifEmpty {
+            followingCommentBlock(text, lineNum)
+        }
         val esc = StringUtil::escapeXmlEntities
         return buildString {
             append(DocumentationMarkup.DEFINITION_START)
@@ -198,8 +240,12 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
         return null
     }
 
-    private fun unwrapLeaf(element: PsiElement): PsiElement =
-        if (element is SigoAsmRefElement) element.firstChild ?: element else element
+    private fun unwrapLeaf(element: PsiElement): PsiElement = when (element) {
+        is SigoAsmRefElement -> element.firstChild ?: element
+        is SigoAsmLabelElement -> element.firstChild ?: element
+        is SigoAsmConstDefElement -> element.firstChild ?: element
+        else -> element
+    }
 
     private fun fileLineLabel(file: PsiFile, offset: Int): String =
         "${file.name}:${lineNumber(file, offset)}"
@@ -288,6 +334,34 @@ class SigoAsmDocumentationProvider : AbstractDocumentationProvider() {
             idx--
         }
         return collected.asReversed().joinToString("\n").trim()
+    }
+
+    /** Captures a doc comment block placed immediately below a label (e.g. `.Lrun_scheduler:\n // ...`). */
+    private fun followingCommentBlock(text: String, afterLine1Based: Int): String {
+        val lines = text.lines()
+        var idx = afterLine1Based
+        val collected = mutableListOf<String>()
+        while (idx < lines.size) {
+            val trimmed = lines[idx].trim()
+            val stripped = when {
+                trimmed.startsWith("//") -> trimmed.removePrefix("//")
+                trimmed.startsWith("#") && !trimmed.startsWith("#if") && !trimmed.startsWith("#else") &&
+                    !trimmed.startsWith("#endif") && !trimmed.startsWith("#define") && !trimmed.startsWith("#include") ->
+                    trimmed.removePrefix("#")
+                trimmed.startsWith(";") -> trimmed.removePrefix(";")
+                trimmed.startsWith("@") && !trimmed.startsWith("@function") && !trimmed.startsWith("@object") ->
+                    trimmed.removePrefix("@")
+                else -> null
+            } ?: break
+            val cleaned = stripped.trim()
+            if (cleaned.isNotEmpty() && cleaned.all { it == '-' || it == '=' || it == '*' }) {
+                idx++
+                continue
+            }
+            collected += stripped.removePrefix(" ")
+            idx++
+        }
+        return collected.joinToString("\n").trim()
     }
 
     private fun formatCommentHtml(comment: String): String {

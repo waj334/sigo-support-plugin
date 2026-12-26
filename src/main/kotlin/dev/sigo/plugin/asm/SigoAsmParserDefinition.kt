@@ -9,6 +9,7 @@ import com.intellij.lang.ParserDefinition
 import com.intellij.lang.PsiBuilder
 import com.intellij.lang.PsiParser
 import com.intellij.lexer.Lexer
+import com.intellij.navigation.ItemPresentation
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
@@ -16,16 +17,73 @@ import com.intellij.psi.FileViewProvider
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiElementResolveResult
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiNameIdentifierOwner
 import com.intellij.psi.PsiPolyVariantReferenceBase
 import com.intellij.psi.PsiReference
 import com.intellij.psi.ResolveResult
+import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.psi.search.LocalSearchScope
+import com.intellij.psi.search.SearchScope
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.tree.IFileElementType
 import com.intellij.psi.tree.TokenSet
+import dev.sigo.plugin.SigoIcons
+import javax.swing.Icon
 
 class SigoAsmFile(viewProvider: FileViewProvider) : PsiFileBase(viewProvider, SigoAsmLanguage) {
     override fun getFileType(): FileType = SigoAsmFileType
     override fun toString(): String = "SiGo Assembly File"
+}
+
+/**
+ * Declaration PSI node for an assembly label (`PendSvHandler:`, `.Lrun_scheduler:`, `1:`).
+ * Implementing [PsiNameIdentifierOwner] lets IntelliJ underline declarations on
+ * `Ctrl+Hover`, open Show Usages on `Ctrl+Click`, and support `Alt+F7` Find Usages.
+ */
+class SigoAsmLabelElement(node: ASTNode) : ASTWrapperPsiElement(node), PsiNameIdentifierOwner {
+    override fun getName(): String? = firstChild?.text?.removeSuffix(":")
+
+    override fun setName(name: String): PsiElement = this
+
+    override fun getNameIdentifier(): PsiElement? = firstChild
+
+    override fun getTextOffset(): Int = firstChild?.textOffset ?: super.getTextOffset()
+
+    override fun getUseScope(): SearchScope {
+        val labelName = name.orEmpty()
+        if (labelName.startsWith(".L") || labelName.all { it.isDigit() }) {
+            return LocalSearchScope(containingFile)
+        }
+        return GlobalSearchScope.allScope(project)
+    }
+
+    override fun getPresentation(): ItemPresentation = object : ItemPresentation {
+        override fun getPresentableText(): String? = name
+        override fun getLocationString(): String? = containingFile?.name
+        override fun getIcon(unused: Boolean): Icon = SigoIcons.SIGO
+    }
+}
+
+/**
+ * Declaration PSI node for an assembly `.equ` / `.set` / `.literal` / `#define`
+ * constant name (`FRAME_SIZE`, `CPU_CURRENT_GOROUTINE_OFFSET`, etc.).
+ */
+class SigoAsmConstDefElement(node: ASTNode) : ASTWrapperPsiElement(node), PsiNameIdentifierOwner {
+    override fun getName(): String? = firstChild?.text
+
+    override fun setName(name: String): PsiElement = this
+
+    override fun getNameIdentifier(): PsiElement? = firstChild
+
+    override fun getTextOffset(): Int = firstChild?.textOffset ?: super.getTextOffset()
+
+    override fun getUseScope(): SearchScope = LocalSearchScope(containingFile)
+
+    override fun getPresentation(): ItemPresentation = object : ItemPresentation {
+        override fun getPresentableText(): String? = name
+        override fun getLocationString(): String? = containingFile?.name
+        override fun getIcon(unused: Boolean): Icon = SigoIcons.SIGO
+    }
 }
 
 /**
@@ -36,10 +94,7 @@ class SigoAsmFile(viewProvider: FileViewProvider) : PsiFileBase(viewProvider, Si
  */
 class SigoAsmRefElement(node: ASTNode) : ASTWrapperPsiElement(node) {
     override fun getReference(): PsiReference? {
-        val leaf = firstChild ?: return null
-        if (leaf.node?.elementType == SigoAsmTokenTypes.IDENTIFIER && isAsmConstantDefinition(leaf)) {
-            return null
-        }
+        firstChild ?: return null
         return SigoAsmElementReference(this)
     }
 }
@@ -60,6 +115,18 @@ private class SigoAsmElementReference(
         if (element is GoFunctionDeclaration || element is GoVarDefinition) {
             if (myElement.text !in assemblySymbolsForGoDecl(element)) return false
         }
+        if (element is SigoAsmLabelElement) {
+            val labelName = element.name ?: return false
+            val text = myElement.text
+            if (labelName.all { it.isDigit() }) {
+                if (!text.equals("${labelName}f", true) && !text.equals("${labelName}b", true)) return false
+            } else if (text != labelName) {
+                return false
+            }
+        }
+        if (element is SigoAsmConstDefElement && myElement.text != element.name) {
+            return false
+        }
         return super.isReferenceTo(element)
     }
 
@@ -69,20 +136,45 @@ private class SigoAsmElementReference(
 class SigoAsmParser : PsiParser {
     override fun parse(root: IElementType, builder: PsiBuilder): ASTNode {
         val rootMarker = builder.mark()
+        var expectConstDef = false
         while (!builder.eof()) {
-            when (builder.tokenType) {
+            val type = builder.tokenType
+            when (type) {
                 SigoAsmTokenTypes.LABEL_DEF -> {
+                    expectConstDef = false
                     val labelMarker = builder.mark()
                     builder.advanceLexer()
                     labelMarker.done(SigoAsmTokenTypes.LABEL_ELEMENT)
                 }
-                SigoAsmTokenTypes.IDENTIFIER,
+                SigoAsmTokenTypes.DIRECTIVE -> {
+                    val text = builder.tokenText?.lowercase()
+                    expectConstDef = text in SigoAsmGotoDeclarationHandler.VALUE_DEF_DIRECTIVES
+                    builder.advanceLexer()
+                }
+                SigoAsmTokenTypes.PREPROCESSOR -> {
+                    val text = builder.tokenText?.trimStart('#', ' ', '\t')
+                    expectConstDef = text == "define"
+                    builder.advanceLexer()
+                }
+                SigoAsmTokenTypes.IDENTIFIER -> {
+                    val marker = builder.mark()
+                    val targetType = if (expectConstDef) {
+                        SigoAsmTokenTypes.CONST_DEF_ELEMENT
+                    } else {
+                        SigoAsmTokenTypes.REF_ELEMENT
+                    }
+                    expectConstDef = false
+                    builder.advanceLexer()
+                    marker.done(targetType)
+                }
                 SigoAsmTokenTypes.TEMPLATE_PLACEHOLDER -> {
+                    expectConstDef = false
                     val refMarker = builder.mark()
                     builder.advanceLexer()
                     refMarker.done(SigoAsmTokenTypes.REF_ELEMENT)
                 }
                 SigoAsmTokenTypes.NUMBER -> {
+                    expectConstDef = false
                     val text = builder.tokenText
                     if (text != null && SigoAsmGotoDeclarationHandler.isNumericBranch(text)) {
                         val refMarker = builder.mark()
@@ -92,7 +184,10 @@ class SigoAsmParser : PsiParser {
                         builder.advanceLexer()
                     }
                 }
-                else -> builder.advanceLexer()
+                else -> {
+                    expectConstDef = false
+                    builder.advanceLexer()
+                }
             }
         }
         rootMarker.done(root)
@@ -108,6 +203,8 @@ class SigoAsmParserDefinition : ParserDefinition {
     override fun getStringLiteralElements(): TokenSet = SigoAsmTokenTypes.STRINGS
     override fun getWhitespaceTokens(): TokenSet = SigoAsmTokenTypes.WHITESPACES
     override fun createElement(node: ASTNode): PsiElement = when (node.elementType) {
+        SigoAsmTokenTypes.LABEL_ELEMENT -> SigoAsmLabelElement(node)
+        SigoAsmTokenTypes.CONST_DEF_ELEMENT -> SigoAsmConstDefElement(node)
         SigoAsmTokenTypes.REF_ELEMENT -> SigoAsmRefElement(node)
         else -> ASTWrapperPsiElement(node)
     }
