@@ -28,6 +28,7 @@ import dev.sigo.plugin.target.SigoTarget
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A project's SiGo setup: whether it is configured, its active target and
@@ -56,6 +57,8 @@ class SigoProjectService(private val project: Project) :
         /** The GOOS and GOARCH SiGo last wrote. */
         var appliedGoos by string(null)
         var appliedGoarch by string(null)
+        /** The target CPU of the active SiGo configuration (e.g. "atsamd21g18a", "stm32h747xi"). */
+        var appliedCpu by string(null)
         /** The project's Go SDK before SiGo set it: what terminals and host Go editors get as GOROOT. */
         var userGoRoot by string(null)
         /** The project's build tags / GOOS / GOARCH before SiGo set them. */
@@ -76,6 +79,10 @@ class SigoProjectService(private val project: Project) :
     @Volatile
     private var lastInfo: IdeInfo? = null
 
+    private data class TargetCacheKey(val configFile: String, val core: String)
+    private data class CachedIdeInfo(val mtimeMillis: Long, val info: IdeInfo)
+    private val ideInfoCache = ConcurrentHashMap<TargetCacheKey, CachedIdeInfo>()
+
     /** Whether GoLand's GOROOT and build tags currently hold SiGo's or the host Go's settings; null before first apply. */
     @Volatile
     var activeContext: SdkContext? = null
@@ -84,7 +91,7 @@ class SigoProjectService(private val project: Project) :
     /** The last `sigoc ide info` for the active target, if any yet. */
     val info: IdeInfo? get() = lastInfo
 
-    val projectDir: Path? get() = project.guessProjectDir()?.toNioPath()
+    val projectDir: Path? get() = runCatching { project.guessProjectDir()?.toNioPath() }.getOrNull()
 
     val isConfigured: Boolean get() = state.configured
 
@@ -100,21 +107,32 @@ class SigoProjectService(private val project: Project) :
         set(value) {
             state.sdkMode = value.id
             if (state.configured) {
-                val targetContext = when (value) {
-                    SdkMode.GO -> SdkContext.HOST
-                    SdkMode.SIGO -> SdkContext.SIGO
-                    SdkMode.AUTO -> {
-                        val focused = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
-                        val classified = focused?.let {
-                            SigoFileClassifier.classify(it, sdkRoot = state.sdkRoot, hostGoRoot = resolveHostGoRoot())
+                val applyNow = {
+                    when (value) {
+                        SdkMode.GO -> applyContext(SdkContext.HOST)
+                        SdkMode.SIGO -> applyContext(SdkContext.SIGO)
+                        SdkMode.AUTO -> {
+                            val focused = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+                            val classified = focused?.let {
+                                SigoFileClassifier.classifyWithTarget(it, sdkRoot = state.sdkRoot, hostGoRoot = resolveHostGoRoot())
+                            }
+                            when {
+                                classified?.context == SdkContext.HOST && resolveHostGoRoot() != null ->
+                                    applyContext(SdkContext.HOST)
+                                classified?.targetFile != null ->
+                                    activateTargetForFile(
+                                        classified.targetFile,
+                                        runCatching { focused.toNioPath().toAbsolutePath().normalize() }.getOrNull(),
+                                    )
+                                else -> applyContext(SdkContext.SIGO)
+                            }
                         }
-                        if (classified == SdkContext.HOST && resolveHostGoRoot() != null) SdkContext.HOST else SdkContext.SIGO
                     }
                 }
                 if (ApplicationManager.getApplication().isDispatchThread) {
-                    applyContext(targetContext)
+                    applyNow()
                 } else {
-                    ApplicationManager.getApplication().invokeLater({ applyContext(targetContext) }, project.disposed)
+                    ApplicationManager.getApplication().invokeLater(applyNow, project.disposed)
                 }
             }
             project.messageBus.syncPublisher(TOPIC).changed()
@@ -139,6 +157,10 @@ class SigoProjectService(private val project: Project) :
 
     val appliedTags: List<String>
         get() = state.appliedTags.orEmpty().split(' ').filter { it.isNotEmpty() }
+
+    /** The target CPU configured for the active SiGo target (e.g. "atsamd21g18a"), or null if unknown. */
+    val activeCpu: String?
+        get() = state.appliedCpu?.takeIf { it.isNotBlank() } ?: state.cpu?.takeIf { it.isNotBlank() }
 
     /** The target used until one is chosen: the project's top-level target.yaml. */
     fun defaultTarget(): SigoTarget? =
@@ -180,6 +202,7 @@ class SigoProjectService(private val project: Project) :
             indicator.text = SigoBundle.message("configure.progress.sdk", info.sdkRoot)
             Sigoc.stageRoot(info.sdkRoot)
         }
+        cacheIdeInfo(target, info)
         return info
     }
 
@@ -209,6 +232,115 @@ class SigoProjectService(private val project: Project) :
 
     internal fun resetDoctorCheck() {
         doctorChecked = false
+        ideInfoCache.clear()
+    }
+
+    internal fun cacheIdeInfo(target: SigoTarget?, info: IdeInfo) {
+        val cfg = target?.configFile?.takeIf { it.isNotBlank() } ?: return
+        val path = runCatching { Paths.get(cfg).toAbsolutePath().normalize() }.getOrNull() ?: return
+        val mtime = fileMtime(path) ?: return
+        val norm = path.toString()
+        val entry = CachedIdeInfo(mtime, info)
+        ideInfoCache[TargetCacheKey(norm, target.core.orEmpty())] = entry
+        if (info.core.isNotEmpty()) {
+            ideInfoCache[TargetCacheKey(norm, info.core)] = entry
+        }
+    }
+
+    internal fun lookupCachedIdeInfo(targetFile: Path, core: String = ""): IdeInfo? {
+        val norm = targetFile.toAbsolutePath().normalize()
+        val mtime = fileMtime(norm) ?: return null
+        val cached = ideInfoCache[TargetCacheKey(norm.toString(), core)] ?: return null
+        return if (cached.mtimeMillis == mtime) cached.info else null
+    }
+
+    /** Returns true if [targetFile] (and its matching core for [focusedFile], if multi-core) is already active. */
+    internal fun isSameActiveTarget(targetFile: Path, focusedFile: Path?): Boolean {
+        if (!sameNormalizedPath(state.configFile, targetFile)) return false
+        val info = lastInfo ?: return true
+        val desiredCore = matchingCore(info, focusedFile) ?: return true
+        return desiredCore == state.core
+    }
+
+    /**
+     * Switches the active target to [targetFile] (selecting the matching core for
+     * [focusedFile] on multi-core AMP targets), using the in-memory `IdeInfo` cache
+     * when fresh so tab switching between examples is instant. Call on the EDT.
+     */
+    internal fun activateTargetForFile(targetFile: Path, focusedFile: Path?) {
+        ApplicationManager.getApplication().assertIsDispatchThread()
+        if (project.isDisposed || !state.configured) return
+        val norm = targetFile.toAbsolutePath().normalize()
+
+        if (sameNormalizedPath(state.configFile, norm)) {
+            val info = lastInfo
+            val desiredCore = info?.let { matchingCore(it, focusedFile) }
+            if (desiredCore == null || desiredCore == state.core) {
+                applyContext(SdkContext.SIGO)
+                return
+            }
+            lookupCachedIdeInfo(norm, desiredCore)?.let { cached ->
+                apply(SigoTarget(configFile = norm.toString(), core = desiredCore), cached, quiet = true)
+                return
+            }
+            resolveTargetInBackground(norm, desiredCore, focusedFile)
+            return
+        }
+
+        val cachedBase = lookupCachedIdeInfo(norm, "")
+        if (cachedBase != null) {
+            val desiredCore = matchingCore(cachedBase, focusedFile)
+            if (desiredCore == null || desiredCore == cachedBase.core) {
+                val core = desiredCore ?: cachedBase.core.takeIf { it.isNotEmpty() }
+                apply(SigoTarget(configFile = norm.toString(), core = core), cachedBase, quiet = true)
+                return
+            }
+            val cachedCore = lookupCachedIdeInfo(norm, desiredCore)
+            if (cachedCore != null) {
+                apply(SigoTarget(configFile = norm.toString(), core = desiredCore), cachedCore, quiet = true)
+                return
+            }
+            resolveTargetInBackground(norm, desiredCore, focusedFile)
+            return
+        }
+
+        resolveTargetInBackground(norm, null, focusedFile)
+    }
+
+    private fun resolveTargetInBackground(targetFile: Path, requestedCore: String?, focusedFile: Path?) {
+        val initialTarget = SigoTarget(configFile = targetFile.toString(), core = requestedCore)
+        object : Task.Backgroundable(project, SigoBundle.message("configure.progress"), true) {
+            override fun run(indicator: ProgressIndicator) {
+                try {
+                    var target = initialTarget
+                    var info = resolve(target, indicator)
+                    if (requestedCore == null && info.cores.size > 1) {
+                        val desiredCore = matchingCore(info, focusedFile)
+                        if (desiredCore != null && desiredCore != info.core) {
+                            target = SigoTarget(configFile = targetFile.toString(), core = desiredCore)
+                            info = resolve(target, indicator)
+                        }
+                    }
+                    ApplicationManager.getApplication().invokeLater({
+                        if (!project.isDisposed && sdkMode == SdkMode.AUTO) {
+                            apply(target, info, quiet = true)
+                        }
+                    }, project.disposed)
+                } catch (e: SigocException) {
+                    LOG.info("Auto-switching SiGo target to $targetFile failed: ${e.message}")
+                }
+            }
+        }.queue()
+    }
+
+    private fun fileMtime(path: Path): Long? =
+        runCatching { Files.getLastModifiedTime(path).toMillis() }.getOrNull()
+
+    private fun sameNormalizedPath(existing: String?, target: Path): Boolean {
+        if (existing.isNullOrBlank()) return false
+        val a = runCatching { Paths.get(existing).toAbsolutePath().normalize() }.getOrNull() ?: return false
+        val b = target.toAbsolutePath().normalize()
+        return a == b
     }
 
     /** Best-effort path to the host Go SDK (never a SiGo merged root), or null if unknown. */
@@ -297,6 +429,11 @@ class SigoProjectService(private val project: Project) :
             s.appliedTags = info.activeTags.joinToString(" ")
             s.appliedGoos = info.goos
             s.appliedGoarch = info.goarch
+            val activeCore = s.core
+            s.appliedCpu = info.cores.firstOrNull { !activeCore.isNullOrEmpty() && it.name == activeCore }?.cpu
+                ?.takeIf { it.isNotBlank() }
+                ?: info.cores.firstOrNull()?.cpu?.takeIf { it.isNotBlank() }
+                ?: target?.cpu?.takeIf { it.isNotBlank() }
         }
 
         // Respect the user's SDK mode override (Auto | Go | SiGo).
@@ -351,5 +488,26 @@ class SigoProjectService(private val project: Project) :
         val TOPIC = Topic.create("SiGo project", Listener::class.java)
 
         fun getInstance(project: Project): SigoProjectService = project.service()
+
+        /**
+         * On a multi-core AMP target, returns the name of the core whose
+         * `packageDir` contains [focusedFile] (longest prefix match), or null.
+         */
+        internal fun matchingCore(info: IdeInfo, focusedFile: Path?): String? {
+            if (focusedFile == null || info.cores.size <= 1) return null
+            val normFile = focusedFile.toAbsolutePath().normalize()
+            val configParent = info.targetConfig.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Paths.get(it).toAbsolutePath().normalize().parent }.getOrNull() }
+            return info.cores
+                .filter { it.name.isNotBlank() && it.packageDir.isNotBlank() }
+                .mapNotNull { core ->
+                    val raw = runCatching { Paths.get(core.packageDir) }.getOrNull() ?: return@mapNotNull null
+                    val dir = (if (raw.isAbsolute) raw else configParent?.resolve(raw))
+                        ?.toAbsolutePath()?.normalize() ?: return@mapNotNull null
+                    if (normFile.startsWith(dir)) core.name to dir.nameCount else null
+                }
+                .maxByOrNull { (_, depth) -> depth }
+                ?.first
+        }
     }
 }

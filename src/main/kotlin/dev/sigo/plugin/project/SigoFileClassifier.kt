@@ -15,11 +15,11 @@ enum class SdkContext {
 
 /** User-selectable SDK mode in the status bar: Auto, Go, or SiGo. */
 enum class SdkMode(val id: String) {
-    /** Switch between Go and SiGo automatically based on the focused editor. */
+    /** Switch between Go and SiGo (and nearest target.yaml) automatically based on the focused editor. */
     AUTO("auto"),
     /** Always use the host Go GOROOT and host build target. */
     GO("go"),
-    /** Always use SiGo's staged GOROOT and active target build tags. */
+    /** Always use SiGo's staged GOROOT and the selected target's build tags. */
     SIGO("sigo"),
     ;
 
@@ -28,6 +28,13 @@ enum class SdkMode(val id: String) {
             entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO
     }
 }
+
+/** Classification of a focused editor file, including its nearest `target.yaml` if any. */
+data class FileContext(
+    val context: SdkContext,
+    /** Nearest `target.yaml` / `target.yml` governing this file, or null for library/stdlib/host files. */
+    val targetFile: Path? = null,
+)
 
 /**
  * Classifies an editor file as belonging to a SiGo bare-metal package ([SdkContext.SIGO]),
@@ -47,39 +54,49 @@ internal object SigoFileClassifier {
         file: VirtualFile,
         sdkRoot: String? = null,
         hostGoRoot: String? = null,
-    ): SdkContext? {
+    ): SdkContext? = classifyWithTarget(file, sdkRoot, hostGoRoot)?.context
+
+    fun classifyWithTarget(
+        file: VirtualFile,
+        sdkRoot: String? = null,
+        hostGoRoot: String? = null,
+    ): FileContext? {
         if (file.isDirectory) return null
         val name = file.name
-        if (name in TARGET_FILES) return SdkContext.SIGO
+        if (name in TARGET_FILES) return FileContext(SdkContext.SIGO, toNioPathOrNull(file))
         if (name == "go.mod") {
             val parent = file.parent
-            if (parent != null && hasTargetFile(parent)) return SdkContext.SIGO
-            return if (isSigoGoMod(file)) SdkContext.SIGO else SdkContext.HOST
+            val target = parent?.let(::findTargetFile)
+            if (target != null) return FileContext(SdkContext.SIGO, toNioPathOrNull(target))
+            return FileContext(if (isSigoGoMod(file)) SdkContext.SIGO else SdkContext.HOST)
         }
         if (!name.endsWith(".go", ignoreCase = true)) return null
 
-        val filePath = runCatching { file.toNioPath().toAbsolutePath().normalize() }.getOrNull()
+        val filePath = toNioPathOrNull(file)
         if (filePath != null) {
-            if (isUnder(filePath, sdkRoot)) return SdkContext.SIGO
-            if (isUnder(filePath, hostGoRoot)) return SdkContext.HOST
+            if (isUnder(filePath, sdkRoot)) return FileContext(SdkContext.SIGO)
+            if (isUnder(filePath, hostGoRoot)) return FileContext(SdkContext.HOST)
         }
 
         var dir: VirtualFile? = file.parent
         while (dir != null) {
-            if (hasTargetFile(dir)) return SdkContext.SIGO
+            val target = findTargetFile(dir)
+            if (target != null) return FileContext(SdkContext.SIGO, toNioPathOrNull(target))
             // SiGo's own bare-metal stdlib/runtime lives under src/ next to src/index.yaml.
-            if (dir.name == "src" && dir.findChild("index.yaml") != null) return SdkContext.SIGO
+            if (dir.name == "src" && dir.findChild("index.yaml") != null) return FileContext(SdkContext.SIGO)
             val goMod = dir.findChild("go.mod")
             if (goMod != null && !goMod.isDirectory) {
-                return if (isSigoGoMod(goMod)) SdkContext.SIGO else SdkContext.HOST
+                return FileContext(if (isSigoGoMod(goMod)) SdkContext.SIGO else SdkContext.HOST)
             }
             dir = dir.parent
         }
         return null
     }
 
-    private fun hasTargetFile(dir: VirtualFile): Boolean =
-        TARGET_FILES.any { dir.findChild(it)?.isDirectory == false }
+    private fun findTargetFile(dir: VirtualFile): VirtualFile? =
+        SigoProjectDetector.TARGET_FILE_NAMES.firstNotNullOfOrNull { name ->
+            dir.findChild(name)?.takeIf { !it.isDirectory }
+        }
 
     internal fun isSigoGoMod(goMod: VirtualFile): Boolean {
         val text = runCatching { VfsUtilCore.loadText(goMod) }.getOrNull() ?: return false
@@ -103,6 +120,9 @@ internal object SigoFileClassifier {
         }
         return false
     }
+
+    private fun toNioPathOrNull(file: VirtualFile): Path? =
+        runCatching { file.toNioPath().toAbsolutePath().normalize() }.getOrNull()
 
     private fun isUnder(filePath: Path, rootStr: String?): Boolean {
         if (rootStr.isNullOrBlank()) return false

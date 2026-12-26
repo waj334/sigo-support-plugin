@@ -25,7 +25,7 @@ data class SigoTarget(
             val file = Paths.get(configFile!!)
             val shown = projectDir?.let { base ->
                 runCatching { base.relativize(file).toString() }.getOrNull()?.takeUnless { it.startsWith("..") }
-            } ?: file.fileName.toString()
+            } ?: file.parent?.fileName?.let { "$it/${file.fileName}" } ?: file.fileName.toString()
             return if (core.isNullOrEmpty()) shown else "$shown [$core]"
         }
         return if (float.isNullOrEmpty()) cpu.orEmpty() else "$cpu ($float)"

@@ -18,7 +18,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /**
  * Listens for editor tab / split-pane focus changes and asks
  * [SigoEditorContextManager] to switch GOROOT and build tags between SiGo and
- * host Go based on the focused file.
+ * host Go (and the focused file's nearest `target.yaml`) based on the focused file.
  */
 class SigoEditorContextListener(private val project: Project) : FileEditorManagerListener {
     override fun selectionChanged(event: FileEditorManagerEvent) {
@@ -29,9 +29,9 @@ class SigoEditorContextListener(private val project: Project) : FileEditorManage
 
 /**
  * Debounces editor focus changes and applies the matching [SdkContext]
- * (`SIGO` vs `HOST`) so mixed workspaces (containing both SiGo firmware/stdlib
- * packages and normal host Go packages) resolve imports cleanly in whichever
- * editor has focus.
+ * (`SIGO` vs `HOST`) and nearest `target.yaml` so mixed workspaces (containing
+ * host Go packages, SiGo libraries, and multiple SiGo target examples) resolve
+ * imports cleanly in whichever editor has focus.
  */
 @Service(Service.Level.PROJECT)
 class SigoEditorContextManager(
@@ -41,7 +41,7 @@ class SigoEditorContextManager(
     private val lock = Any()
     private var pendingJob: Job? = null
 
-    /** Schedules an SDK/build-target check for the newly focused [file]. */
+    /** Schedules an SDK/target check for the newly focused [file]. */
     fun onFileFocused(file: VirtualFile?) {
         if (file == null || project.isDisposed) return
         val svc = SigoProjectService.getInstance(project)
@@ -50,29 +50,49 @@ class SigoEditorContextManager(
         synchronized(lock) {
             pendingJob?.cancel()
             pendingJob = scope.launch {
-                val targetContext = readAction {
-                    if (project.isDisposed || !file.isValid) return@readAction null
-                    SigoFileClassifier.classify(
+                val (fileContext, focusedPath) = readAction {
+                    if (project.isDisposed || !file.isValid) return@readAction null to null
+                    val ctx = SigoFileClassifier.classifyWithTarget(
                         file = file,
                         sdkRoot = svc.state.sdkRoot,
                         hostGoRoot = svc.resolveHostGoRoot(),
                     )
-                } ?: return@launch
+                    val path = runCatching { file.toNioPath().toAbsolutePath().normalize() }.getOrNull()
+                    ctx to path
+                }
+                if (fileContext == null) return@launch
 
-                if (targetContext == svc.activeContext) return@launch
+                val needsSwitch = when (fileContext.context) {
+                    SdkContext.HOST -> svc.activeContext != SdkContext.HOST
+                    SdkContext.SIGO -> {
+                        val tf = fileContext.targetFile
+                        svc.activeContext != SdkContext.SIGO || (tf != null && !svc.isSameActiveTarget(tf, focusedPath))
+                    }
+                }
+                if (!needsSwitch) return@launch
+
                 delay(DEBOUNCE)
                 if (project.isDisposed) return@launch
 
                 ApplicationManager.getApplication().invokeLater({
-                    if (!project.isDisposed && svc.isConfigured && svc.sdkMode == SdkMode.AUTO) {
-                        svc.applyContext(targetContext)
+                    if (project.isDisposed || !svc.isConfigured || svc.sdkMode != SdkMode.AUTO) return@invokeLater
+                    when (fileContext.context) {
+                        SdkContext.HOST -> svc.applyContext(SdkContext.HOST)
+                        SdkContext.SIGO -> {
+                            val tf = fileContext.targetFile
+                            if (tf != null) {
+                                svc.activateTargetForFile(tf, focusedPath)
+                            } else {
+                                svc.applyContext(SdkContext.SIGO)
+                            }
+                        }
                     }
                 }, project.disposed)
             }
         }
     }
 
-    /** Synchronizes the SDK context with whichever editor currently has focus. */
+    /** Synchronizes the SDK context and target with whichever editor currently has focus. */
     fun syncCurrentEditor() {
         if (project.isDisposed) return
         ApplicationManager.getApplication().invokeLater({

@@ -56,17 +56,22 @@ class SigoSdkWidget(private val project: Project) : StatusBarWidget, StatusBarWi
     }
 
     override fun getText(): String {
+        val cpu = service.activeCpu
         val label = when (service.sdkMode) {
             SdkMode.AUTO -> {
-                val active = if (service.activeContext == SdkContext.HOST) {
-                    SigoBundle.message("sdk.widget.mode.go")
+                if (service.activeContext == SdkContext.HOST) {
+                    SigoBundle.message("sdk.widget.auto.active", SigoBundle.message("sdk.widget.mode.go"))
                 } else {
-                    SigoBundle.message("sdk.widget.mode.sigo")
+                    val sigo = SigoBundle.message("sdk.widget.mode.sigo")
+                    val active = if (cpu != null) "$sigo · $cpu" else sigo
+                    SigoBundle.message("sdk.widget.auto.active", active)
                 }
-                SigoBundle.message("sdk.widget.auto.active", active)
             }
             SdkMode.GO -> SigoBundle.message("sdk.widget.mode.go")
-            SdkMode.SIGO -> SigoBundle.message("sdk.widget.mode.sigo")
+            SdkMode.SIGO -> {
+                val sigo = SigoBundle.message("sdk.widget.mode.sigo")
+                if (cpu != null) "$sigo ($cpu)" else sigo
+            }
         }
         return SigoBundle.message("sdk.widget.text", label)
     }
@@ -81,6 +86,11 @@ class SigoSdkWidget(private val project: Project) : StatusBarWidget, StatusBarWi
                 SdkMode.SIGO -> SigoBundle.message("sdk.widget.tooltip.sigo")
             }
         )
+        if (service.activeContext != SdkContext.HOST) {
+            service.activeCpu?.let { cpu ->
+                append("\n").append(SigoBundle.message("sdk.widget.tooltip.cpu", cpu))
+            }
+        }
     }
 
     override fun getAlignment(): Float = Component.CENTER_ALIGNMENT

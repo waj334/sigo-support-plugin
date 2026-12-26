@@ -11,7 +11,10 @@ import dev.sigo.plugin.project.SdkContext
 import dev.sigo.plugin.project.SdkMode
 import dev.sigo.plugin.project.SigoFileClassifier
 import dev.sigo.plugin.project.SigoProjectService
+import dev.sigo.plugin.sigoc.CoreInfo
+import dev.sigo.plugin.sigoc.IdeInfo
 import dev.sigo.plugin.target.SigoSdkWidget
+import dev.sigo.plugin.target.SigoTarget
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -25,6 +28,11 @@ class SigoEditorContextTest : BasePlatformTestCase() {
 
     override fun tearDown() {
         try {
+            val svc = SigoProjectService.getInstance(project)
+            svc.resetDoctorCheck()
+            svc.loadState(SigoProjectService.State())
+            val defaults = GoBuildTargetSettings()
+            GoIntegration.setBuildTarget(project, emptyList(), defaults.os, defaults.arch)
             FileUtil.delete(tempDir)
         } finally {
             super.tearDown()
@@ -91,6 +99,93 @@ class SigoEditorContextTest : BasePlatformTestCase() {
         // Non-Go files must return null so they don't trigger SDK flips.
         assertNull(classify(tsFile, sdkRoot, hostRoot))
         assertNull(classify(readme, sdkRoot, hostRoot))
+
+        // Nearest target.yaml detection
+        assertEquals(blinkyTarget.toAbsolutePath().normalize(), classifyWithTarget(blinkyGo, sdkRoot, hostRoot)?.targetFile)
+        assertEquals(blinkyTarget.toAbsolutePath().normalize(), classifyWithTarget(blinkyTarget, sdkRoot, hostRoot)?.targetFile)
+        assertNull(classifyWithTarget(chipGo, sdkRoot, hostRoot)?.targetFile)
+        assertNull(classifyWithTarget(runtimeGo, sdkRoot, hostRoot)?.targetFile)
+        assertNull(classifyWithTarget(builderGo, sdkRoot, hostRoot)?.targetFile)
+    }
+
+    fun testSwitchesActiveTargetBetweenCachedExamplesAndMatchesMultiCore() {
+        val hostRoot = createFakeGoSdk(tempDir.resolve("host-go"), "go1.26.0")
+        val sigoRoot = createFakeGoSdk(tempDir.resolve("sigo-root"), "go1.26.0")
+        Files.writeString(sigoRoot.resolve(".sigo-version"), "nightly\n")
+
+        val stmTarget = write(tempDir.resolve("examples/stm32/target.yaml"), "cpu: stm32h747xi\n")
+        val featherTarget = write(tempDir.resolve("examples/feather/target.yaml"), "cpu: atsamd21g18a\n")
+        val featherMain = write(tempDir.resolve("examples/feather/main.go"), "package main\n")
+
+        val stmInfo = IdeInfo(
+            sigoc = "nightly",
+            sdkRoot = sigoRoot.toString(),
+            hostGoRoot = hostRoot.toString(),
+            sdkStatus = "ok",
+            targetConfig = stmTarget.toString(),
+            activeTags = listOf("baremetal", "stm32h747xi", "arm"),
+            goos = "linux",
+            goarch = "arm",
+        )
+        val featherInfo = IdeInfo(
+            sigoc = "nightly",
+            sdkRoot = sigoRoot.toString(),
+            hostGoRoot = hostRoot.toString(),
+            sdkStatus = "ok",
+            targetConfig = featherTarget.toString(),
+            activeTags = listOf("baremetal", "atsamd21", "cortexm0plus", "arm"),
+            goos = "linux",
+            goarch = "arm",
+            cores = listOf(CoreInfo(name = "", cpu = "atsamd21g18a")),
+        )
+
+        val svc = SigoProjectService.getInstance(project)
+        svc.state.configured = true
+        svc.state.sdkRoot = sigoRoot.toString()
+        svc.state.hostGoRoot = hostRoot.toString()
+        svc.state.userGoRoot = hostRoot.toString()
+        svc.state.configFile = stmTarget.toString()
+        svc.state.appliedTags = stmInfo.activeTags.joinToString(" ")
+        svc.state.appliedGoos = stmInfo.goos
+        svc.state.appliedGoarch = stmInfo.goarch
+        svc.cacheIdeInfo(SigoTarget(configFile = stmTarget.toString()), stmInfo)
+        svc.cacheIdeInfo(SigoTarget(configFile = featherTarget.toString()), featherInfo)
+
+        // Focusing a file under examples/feather switches activeTarget, CPU, and build tags immediately from cache.
+        svc.activateTargetForFile(featherTarget, featherMain)
+        assertEquals(featherTarget.toAbsolutePath().normalize().toString(), svc.activeTarget?.configFile)
+        assertEquals("atsamd21g18a", svc.activeCpu)
+        assertEquals(listOf("baremetal", "atsamd21", "cortexm0plus", "arm"), GoIntegration.customTags(module))
+        val sdkWidget = SigoSdkWidget(project)
+        assertEquals("SDK: Auto (SiGo · atsamd21g18a)", sdkWidget.getText())
+
+        // Switching to Host Go hides the CPU indicator.
+        svc.applyContext(SdkContext.HOST)
+        assertEquals("SDK: Auto (Go)", sdkWidget.getText())
+        svc.sdkMode = SdkMode.GO
+        assertEquals("SDK: Go", sdkWidget.getText())
+        svc.sdkMode = SdkMode.SIGO
+        assertEquals("SDK: SiGo (atsamd21g18a)", sdkWidget.getText())
+        svc.sdkMode = SdkMode.AUTO
+
+        // Multi-core AMP core matching selects cm4 vs cm7 by focused file path.
+        val ampDir = tempDir.resolve("examples/dual")
+        val ampTarget = ampDir.resolve("target.yaml")
+        val ampInfo = IdeInfo(
+            targetConfig = ampTarget.toString(),
+            core = "cm7",
+            cores = listOf(
+                CoreInfo(name = "cm7", packageDir = "./cm7"),
+                CoreInfo(name = "cm4", packageDir = "./cm4"),
+            ),
+        )
+        assertEquals("cm4", SigoProjectService.matchingCore(ampInfo, ampDir.resolve("cm4/main.go")))
+        assertEquals("cm7", SigoProjectService.matchingCore(ampInfo, ampDir.resolve("cm7/sub/util.go")))
+        assertNull(SigoProjectService.matchingCore(ampInfo, ampDir.resolve("shared/common.go")))
+
+        // Sibling module target outside projectDir shows parent/target.yaml instead of bare target.yaml.
+        val siblingTarget = SigoTarget(configFile = "/work/sigo-arduino-giga-r1-example/target.yaml")
+        assertEquals("sigo-arduino-giga-r1-example/target.yaml", siblingTarget.label(Path.of("/work/sigo")))
     }
 
     fun testGoModCommentDoesNotFalselyClassifyAsSigo() {
@@ -163,6 +258,14 @@ class SigoEditorContextTest : BasePlatformTestCase() {
             ?: error("VirtualFile not found for $path")
         return SigoFileClassifier.classify(vf, sdkRoot.toString(), hostRoot.toString())
     }
+
+    private fun classifyWithTarget(path: Path, sdkRoot: Path, hostRoot: Path) =
+        SigoFileClassifier.classifyWithTarget(
+            LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)
+                ?: error("VirtualFile not found for $path"),
+            sdkRoot.toString(),
+            hostRoot.toString(),
+        )
 
     private fun write(path: Path, content: String): Path {
         Files.createDirectories(path.parent)

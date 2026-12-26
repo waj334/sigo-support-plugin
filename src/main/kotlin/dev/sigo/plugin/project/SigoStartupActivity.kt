@@ -2,14 +2,18 @@ package dev.sigo.plugin.project
 
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.util.Computable
 import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.SigoNotifications
 import dev.sigo.plugin.project.wizard.SigoProjectCreator
 import dev.sigo.plugin.settings.SigoSettings
 import dev.sigo.plugin.settings.ToolchainMode
+import dev.sigo.plugin.target.SigoTarget
 import dev.sigo.plugin.toolchain.SigoToolchainManager
 
 /**
@@ -38,12 +42,24 @@ class SigoStartupActivity : ProjectActivity {
 
     internal fun activate(project: Project) {
         val service = SigoProjectService.getInstance(project)
+        val initialTarget = if (service.sdkMode == SdkMode.AUTO) {
+            focusedTarget(project, service) ?: service.activeTarget ?: service.defaultTarget()
+        } else {
+            service.activeTarget ?: service.defaultTarget()
+        }
         when {
-            service.isConfigured -> service.configure(quiet = true)
-            SigoSettings.getInstance().autoConfigure -> service.configure()
+            service.isConfigured -> service.configure(target = initialTarget, quiet = true)
+            SigoSettings.getInstance().autoConfigure -> service.configure(target = initialTarget)
             !service.declined -> offerConfiguration(project)
         }
     }
+
+    private fun focusedTarget(project: Project, service: SigoProjectService): SigoTarget? =
+        ApplicationManager.getApplication().runReadAction(Computable {
+            val file = FileEditorManager.getInstance(project).selectedFiles.firstOrNull() ?: return@Computable null
+            val ctx = SigoFileClassifier.classifyWithTarget(file, service.state.sdkRoot, service.resolveHostGoRoot())
+            ctx?.targetFile?.let { SigoTarget(configFile = it.toString()) }
+        })
 
     private fun offerConfiguration(project: Project) {
         SigoNotifications.create(SigoBundle.message("detect.message"), NotificationType.INFORMATION)
