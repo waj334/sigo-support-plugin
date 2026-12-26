@@ -7,12 +7,16 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ModuleRootEvent
+import com.intellij.openapi.roots.ModuleRootListener
 import com.intellij.openapi.vfs.VirtualFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -40,6 +44,59 @@ class SigoEditorContextManager(
 ) {
     private val lock = Any()
     private var pendingJob: Job? = null
+    private var postSwitchRefreshJob: Job? = null
+    private val pendingSdkRefresh = AtomicBoolean(false)
+
+    init {
+        val conn = project.messageBus.connect(scope)
+        conn.subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
+            override fun rootsChanged(event: ModuleRootEvent) {
+                if (pendingSdkRefresh.get() && !project.isDisposed) {
+                    scheduleSmartCacheClean()
+                }
+            }
+        })
+        conn.subscribe(DumbService.DUMB_MODE, object : DumbService.DumbModeListener {
+            override fun exitDumbMode() {
+                if (pendingSdkRefresh.compareAndSet(true, false) && !project.isDisposed) {
+                    ApplicationManager.getApplication().invokeLater({
+                        if (!project.isDisposed) GoIntegration.cleanResolveCache(project)
+                    }, project.disposed)
+                }
+            }
+        })
+    }
+
+    /**
+     * Called when [GoIntegration.setSdkHome] switched GOROOT. Ensures stale
+     * unresolved-type highlights created while the new SDK roots are being
+     * attached or scanned (including in smart-mode scanning) are cleared once
+     * indexing settles.
+     */
+    internal fun onSdkSwitched() {
+        pendingSdkRefresh.set(true)
+        synchronized(lock) {
+            postSwitchRefreshJob?.cancel()
+            postSwitchRefreshJob = scope.launch {
+                // Covers smart-mode background scanning where DumbModeListener.exitDumbMode
+                // does not fire.
+                delay(SMART_SCAN_SETTLE_DELAY)
+                if (!project.isDisposed && pendingSdkRefresh.compareAndSet(true, false)) {
+                    DumbService.getInstance(project).smartInvokeLater {
+                        if (!project.isDisposed) GoIntegration.cleanResolveCache(project)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleSmartCacheClean() {
+        DumbService.getInstance(project).smartInvokeLater {
+            if (!project.isDisposed) {
+                GoIntegration.cleanResolveCache(project)
+            }
+        }
+    }
 
     /** Schedules an SDK/target check for the newly focused [file]. */
     fun onFileFocused(file: VirtualFile?) {
@@ -104,5 +161,6 @@ class SigoEditorContextManager(
 
     companion object {
         private val DEBOUNCE = 150.milliseconds
+        private val SMART_SCAN_SETTLE_DELAY = 1500.milliseconds
     }
 }

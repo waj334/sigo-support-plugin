@@ -29,6 +29,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A project's SiGo setup: whether it is configured, its active target and
@@ -82,6 +83,7 @@ class SigoProjectService(private val project: Project) :
     private data class TargetCacheKey(val configFile: String, val core: String)
     private data class CachedIdeInfo(val mtimeMillis: Long, val info: IdeInfo)
     private val ideInfoCache = ConcurrentHashMap<TargetCacheKey, CachedIdeInfo>()
+    private val focusGeneration = AtomicLong()
 
     /** Whether GoLand's GOROOT and build tags currently hold SiGo's or the host Go's settings; null before first apply. */
     @Volatile
@@ -308,6 +310,7 @@ class SigoProjectService(private val project: Project) :
     }
 
     private fun resolveTargetInBackground(targetFile: Path, requestedCore: String?, focusedFile: Path?) {
+        val generation = focusGeneration.incrementAndGet()
         val initialTarget = SigoTarget(configFile = targetFile.toString(), core = requestedCore)
         object : Task.Backgroundable(project, SigoBundle.message("configure.progress"), true) {
             override fun run(indicator: ProgressIndicator) {
@@ -322,7 +325,7 @@ class SigoProjectService(private val project: Project) :
                         }
                     }
                     ApplicationManager.getApplication().invokeLater({
-                        if (!project.isDisposed && sdkMode == SdkMode.AUTO) {
+                        if (!project.isDisposed && sdkMode == SdkMode.AUTO && focusGeneration.get() == generation) {
                             apply(target, info, quiet = true)
                         }
                     }, project.disposed)
@@ -365,13 +368,19 @@ class SigoProjectService(private val project: Project) :
     fun applyContext(context: SdkContext) {
         ApplicationManager.getApplication().assertIsDispatchThread()
         if (project.isDisposed || !state.configured) return
+        focusGeneration.incrementAndGet()
         val s = state
         when (context) {
             SdkContext.SIGO -> {
                 val root = s.sdkRoot?.takeIf { it.isNotBlank() } ?: return
-                GoIntegration.setSdkHome(project, root)
+                // Update build tags/OS/Arch before switching GOROOT so GoSdkService's
+                // async library root update never runs against stale build constraints.
                 if (appliedTags.isNotEmpty() || !s.appliedGoos.isNullOrEmpty() || !s.appliedGoarch.isNullOrEmpty()) {
                     GoIntegration.setBuildTarget(project, appliedTags, s.appliedGoos.orEmpty(), s.appliedGoarch.orEmpty())
+                }
+                val sdkChanged = GoIntegration.setSdkHome(project, root)
+                if (sdkChanged) {
+                    project.service<SigoEditorContextManager>().onSdkSwitched()
                 }
                 if (activeContext != SdkContext.SIGO) {
                     activeContext = SdkContext.SIGO
@@ -384,8 +393,11 @@ class SigoProjectService(private val project: Project) :
                 val hostTags = s.userTags.orEmpty().split(' ').filter { it.isNotEmpty() }
                 val hostOs = s.userGoos?.takeIf { it.isNotBlank() } ?: defaultOs
                 val hostArch = s.userGoarch?.takeIf { it.isNotBlank() } ?: defaultArch
-                GoIntegration.setSdkHome(project, hostRoot)
                 GoIntegration.setBuildTarget(project, hostTags, hostOs, hostArch)
+                val sdkChanged = GoIntegration.setSdkHome(project, hostRoot)
+                if (sdkChanged) {
+                    project.service<SigoEditorContextManager>().onSdkSwitched()
+                }
                 if (activeContext != SdkContext.HOST) {
                     activeContext = SdkContext.HOST
                     project.messageBus.syncPublisher(TOPIC).changed()
@@ -455,9 +467,11 @@ class SigoProjectService(private val project: Project) :
         activeContext = wantContext
         when (wantContext) {
             SdkContext.SIGO -> {
-                GoIntegration.setSdkHome(project, info.sdkRoot)
                 if (info.targetError.isEmpty()) {
                     GoIntegration.setBuildTarget(project, info.activeTags, info.goos, info.goarch)
+                }
+                if (GoIntegration.setSdkHome(project, info.sdkRoot)) {
+                    project.service<SigoEditorContextManager>().onSdkSwitched()
                 }
             }
             SdkContext.HOST -> applyContext(SdkContext.HOST)

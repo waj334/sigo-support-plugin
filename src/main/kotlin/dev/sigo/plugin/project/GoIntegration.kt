@@ -4,9 +4,11 @@ import com.goide.project.GoBuildTargetSettings
 import com.goide.project.GoModuleSettings
 import com.goide.sdk.GoSdk
 import com.goide.sdk.GoSdkService
+import com.goide.util.GoUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.util.xmlb.XmlSerializerUtil
@@ -28,15 +30,31 @@ internal object GoIntegration {
         return VfsUtilCore.urlToPath(url).takeIf { it.isNotEmpty() }
     }
 
-    /** Points the project's GOROOT at [home]. Call on the EDT. */
-    fun setSdkHome(project: Project, home: String) {
+    /**
+     * Points the project's GOROOT at [home]. Returns true if the SDK actually
+     * changed. Call on the EDT.
+     */
+    fun setSdkHome(project: Project, home: String): Boolean {
         ApplicationManager.getApplication().assertIsDispatchThread()
-        if (sameFile(sdkHome(project), home)) return
+        if (sameFile(sdkHome(project), home)) return false
         val sdk = GoSdk.fromHomePath(home).takeIf { it.isValid } ?: GoSdk.fromHomePath(home, true)
-        if (!sdk.isValid) return
-        ApplicationManager.getApplication().runWriteAction {
-            GoSdkService.getInstance(project).setSdk(sdk)
-        }
+        if (!sdk.isValid) return false
+        GoSdkService.getInstance(project).setSdk(sdk)
+        // GoSdkService.setSdk schedules GoLibrariesUtil.updateLibraries via invokeLater
+        // and calls cleanResolveCache *before* the new SDK roots are attached/indexed.
+        // Schedule a follow-up cache drop after that invokeLater and smart mode complete.
+        ApplicationManager.getApplication().invokeLater({
+            if (project.isDisposed) return@invokeLater
+            DumbService.getInstance(project).smartInvokeLater {
+                if (!project.isDisposed) cleanResolveCache(project)
+            }
+        }, project.disposed)
+        return true
+    }
+
+    /** Drops Go PSI/resolve caches and restarts code analysis in [project]. */
+    fun cleanResolveCache(project: Project) {
+        if (!project.isDisposed) GoUtil.cleanResolveCache(project)
     }
 
     /**
