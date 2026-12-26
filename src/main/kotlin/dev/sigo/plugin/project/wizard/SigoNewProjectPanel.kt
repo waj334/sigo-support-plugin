@@ -376,5 +376,11 @@ class SigoNewProjectPanel(parent: Disposable) {
 
         /** The board list's first entry: no board. */
         private val NO_BOARD = BoardSummary()
+
+        /** Clears cached target and board lists after switching SiGo toolchains. */
+        fun invalidateCache() {
+            targetsCache = null
+            boardsCache = null
+        }
     }
 }

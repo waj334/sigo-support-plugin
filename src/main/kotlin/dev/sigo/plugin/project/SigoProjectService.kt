@@ -162,6 +162,10 @@ class SigoProjectService(private val project: Project) :
     @Volatile
     private var doctorChecked = false
 
+    internal fun resetDoctorCheck() {
+        doctorChecked = false
+    }
+
     private fun apply(target: SigoTarget?, info: IdeInfo, quiet: Boolean) {
         val s = state
         GoIntegration.sdkHome(project)?.takeUnless { SigoTerminalGoRoot.isSigoRoot(it) }?.let { s.userGoRoot = it }

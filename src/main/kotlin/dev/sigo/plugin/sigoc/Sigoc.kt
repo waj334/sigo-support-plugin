@@ -7,6 +7,8 @@ import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.SystemInfo
 import dev.sigo.plugin.settings.SigoSettings
+import dev.sigo.plugin.settings.ToolchainMode
+import dev.sigo.plugin.toolchain.SigoToolchainManager
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -24,12 +26,27 @@ object Sigoc {
     internal val gson = Gson()
 
     /**
-     * The sigoc executable: the configured path, else sigoc on PATH, else
-     * $SIGOROOT/bin/sigoc. Null when none exists.
+     * The active managed toolchain's root directory (used as SIGOROOT), or
+     * null when using a local installation.
+     */
+    fun managedRoot(): Path? {
+        val settings = SigoSettings.getInstance()
+        if (settings.toolchainMode != ToolchainMode.MANAGED || settings.managedVersion.isEmpty()) return null
+        return SigoToolchainManager.getInstance().rootFor(settings.managedVersion)
+    }
+
+    /**
+     * The sigoc executable: the active managed version, or in local mode the
+     * configured path, else sigoc on PATH, else $SIGOROOT/bin/sigoc. Null when
+     * none exists.
      */
     fun locate(): Path? {
+        val settings = SigoSettings.getInstance()
+        if (settings.toolchainMode == ToolchainMode.MANAGED && settings.managedVersion.isNotEmpty()) {
+            return SigoToolchainManager.getInstance().executableFor(settings.managedVersion)
+        }
         val exe = if (SystemInfo.isWindows) "sigoc.exe" else "sigoc"
-        val configured = SigoSettings.getInstance().sigocPath
+        val configured = settings.sigocPath
         if (configured.isNotEmpty()) {
             return Paths.get(configured).takeIf { Files.isRegularFile(it) }
         }
@@ -44,9 +61,17 @@ object Sigoc {
         return null
     }
 
-    fun requireSigoc(): Path = locate() ?: throw SigocException(
-        "sigoc not found: set its path in Settings | Languages & Frameworks | SiGo, add it to PATH, or set SIGOROOT"
-    )
+    fun requireSigoc(): Path = locate() ?: run {
+        val settings = SigoSettings.getInstance()
+        if (settings.toolchainMode == ToolchainMode.MANAGED && settings.managedVersion.isNotEmpty()) {
+            throw SigocException(
+                "Managed SiGo ${settings.managedVersion} is not installed: install it or choose another version in Settings | Languages & Frameworks | SiGo"
+            )
+        }
+        throw SigocException(
+            "sigoc not found: install a release or set its path in Settings | Languages & Frameworks | SiGo, add it to PATH, or set SIGOROOT"
+        )
+    }
 
     /** A command line running sigoc with [args] in [workDir]. */
     fun commandLine(workDir: Path?, vararg args: String): GeneralCommandLine =
@@ -54,7 +79,10 @@ object Sigoc {
             .withParameters(*args)
             .withCharset(Charsets.UTF_8)
             .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
-            .also { cmd -> workDir?.let { cmd.withWorkingDirectory(it) } }
+            .also { cmd ->
+                workDir?.let { cmd.withWorkingDirectory(it) }
+                managedRoot()?.let { cmd.withEnvironment("SIGOROOT", it.toString()) }
+            }
 
     /**
      * Runs sigoc to completion and decodes its stdout as [T]. A non-zero exit

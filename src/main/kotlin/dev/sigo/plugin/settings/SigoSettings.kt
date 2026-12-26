@@ -9,13 +9,45 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.util.messages.Topic
 
+/** How the active sigoc executable is selected. */
+enum class ToolchainMode(val id: String) {
+    /** A local sigoc binary (explicit path, PATH, or $SIGOROOT/bin). */
+    LOCAL("local"),
+    /** A SiGo release or nightly downloaded and managed by the plugin. */
+    MANAGED("managed"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ToolchainMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: LOCAL
+    }
+}
+
 /** Application-wide SiGo settings. */
 @Service(Service.Level.APP)
 @State(name = "SigoSettings", storages = [Storage("sigo.xml")])
 class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State()) {
     class State : BaseState() {
-        /** Path of the sigoc executable; empty to find it on PATH or under $SIGOROOT/bin. */
+        /** Whether to use a local sigoc ("local") or a plugin-managed download ("managed"). */
+        var toolchainMode by string(ToolchainMode.LOCAL.id)
+
+        /** Tag of the active managed toolchain (e.g. "v0.1.0" or "nightly"). */
+        var managedVersion by string("")
+
+        /** Path of the sigoc executable when in local mode; empty to find it on PATH or under $SIGOROOT/bin. */
         var sigocPath by string("")
+
+        /** Notify when a newer stable SiGo release is available (does not notify for nightly). */
+        var checkUpdates by property(true)
+
+        /** When Nightly is selected, silently download and install newer nightly builds. */
+        var autoUpdateNightly by property(false)
+
+        /** Release tag the user chose to skip update notifications for. */
+        var dismissedUpdateVersion by string("")
+
+        /** Epoch millis of the last background release/nightly check. */
+        var lastUpdateCheckMillis by property(0L)
 
         /** Configure detected SiGo projects (SDK and build tags) without asking. */
         var autoConfigure by property(true)
@@ -39,6 +71,42 @@ class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State())
         /** In shared sessions, keep each board's GDB server between debug sessions (`--keep-servers`). */
         var keepProbeConnected by property(true)
     }
+
+    var toolchainMode: ToolchainMode
+        get() = ToolchainMode.fromId(state.toolchainMode)
+        set(value) {
+            state.toolchainMode = value.id
+        }
+
+    var managedVersion: String
+        get() = state.managedVersion.orEmpty()
+        set(value) {
+            state.managedVersion = value.trim()
+        }
+
+    var checkUpdates: Boolean
+        get() = state.checkUpdates
+        set(value) {
+            state.checkUpdates = value
+        }
+
+    var autoUpdateNightly: Boolean
+        get() = state.autoUpdateNightly
+        set(value) {
+            state.autoUpdateNightly = value
+        }
+
+    var dismissedUpdateVersion: String
+        get() = state.dismissedUpdateVersion.orEmpty()
+        set(value) {
+            state.dismissedUpdateVersion = value.trim()
+        }
+
+    var lastUpdateCheckMillis: Long
+        get() = state.lastUpdateCheckMillis
+        set(value) {
+            state.lastUpdateCheckMillis = value
+        }
 
     var keepProbeConnected: Boolean
         get() = state.keepProbeConnected
@@ -101,9 +169,17 @@ class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State())
         fun changed(shared: Boolean)
     }
 
+    /** Hears the active SiGo toolchain version or path change. */
+    fun interface ToolchainListener {
+        fun changed()
+    }
+
     companion object {
         @JvmField
         val SHARING_TOPIC: Topic<SharingListener> = Topic.create("SiGo sharing", SharingListener::class.java)
+
+        @JvmField
+        val TOOLCHAIN_TOPIC: Topic<ToolchainListener> = Topic.create("SiGo toolchain", ToolchainListener::class.java)
 
         fun getInstance(): SigoSettings = service()
     }

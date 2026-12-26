@@ -31,6 +31,7 @@ class SigoTerminalPath : LocalTerminalCustomizer() {
         if (!SigoProjectService.getInstance(project).isConfigured && !SigoProjectDetector.isSigoProject(project)) return command
         val dir = Sigoc.locate()?.toAbsolutePath()?.parent ?: return command
         prependToPath(dir.toString(), command.firstOrNull(), envs)
+        Sigoc.managedRoot()?.let { envs["SIGOROOT"] = it.toString() }
         return command
     }
 

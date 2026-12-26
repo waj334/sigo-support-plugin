@@ -9,6 +9,8 @@ import dev.sigo.plugin.SigoBundle
 import dev.sigo.plugin.SigoNotifications
 import dev.sigo.plugin.project.wizard.SigoProjectCreator
 import dev.sigo.plugin.settings.SigoSettings
+import dev.sigo.plugin.settings.ToolchainMode
+import dev.sigo.plugin.toolchain.SigoToolchainManager
 
 /**
  * On project open: refreshes a configured SiGo project (restaging a stale
@@ -25,6 +27,9 @@ class SigoStartupActivity : ProjectActivity {
         }
         val sigo = SigoProjectDetector.isSigoProject(project)
         if (sigo) activate(project)
+        if (sigo || SigoSettings.getInstance().toolchainMode == ToolchainMode.MANAGED) {
+            SigoToolchainManager.getInstance().checkForUpdatesInBackground(project)
+        }
         project.service<SigoProjectWatcher>().start(sigo)
     }
 

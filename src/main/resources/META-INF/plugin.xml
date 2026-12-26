@@ -102,6 +102,9 @@
         <action id="Sigo.ConnectAgents" class="dev.sigo.plugin.debug.SigoConnectAgentsAction">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
+        <action id="Sigo.CheckUpdates" class="dev.sigo.plugin.SigoCheckUpdatesAction">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
         <action id="Sigo.Device" class="dev.sigo.plugin.device.SigoDeviceComboAction">
             <add-to-group group-id="MainToolbarRight" anchor="before" relative-to-action="NewUiRunWidget"/>
             <add-to-group group-id="ToolbarRunGroup" anchor="first"/>
