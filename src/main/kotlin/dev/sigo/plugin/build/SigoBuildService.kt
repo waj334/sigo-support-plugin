@@ -3,7 +3,6 @@ package dev.sigo.plugin.build
 import com.google.gson.JsonObject
 import com.intellij.build.BuildViewManager
 import com.intellij.build.DefaultBuildDescriptor
-import com.intellij.build.FilePosition
 import com.intellij.build.events.MessageEvent
 import com.intellij.build.events.impl.FailureResultImpl
 import com.intellij.build.events.impl.SuccessResultImpl
@@ -161,7 +160,20 @@ class SigoBuildService(private val project: Project) : Disposable {
         val psiManager = PsiManager.getInstance(project)
         for (path in paths) {
             val file = LocalFileSystem.getInstance().findFileByPath(path) ?: continue
-            psiManager.findFile(file)?.let { analyzer.restart(it) }
+            val psi = psiManager.findFile(file) ?: continue
+            restartAnalyzer(analyzer, psi)
+        }
+    }
+
+    private fun restartAnalyzer(analyzer: DaemonCodeAnalyzer, psi: com.intellij.psi.PsiFile) {
+        val withReason = DaemonCodeAnalyzer::class.java.methods.firstOrNull {
+            it.name == "restart" && it.parameterCount == 2 && it.parameterTypes[0].isAssignableFrom(psi.javaClass)
+        }
+        if (withReason != null) {
+            withReason.invoke(analyzer, psi, "SiGo build diagnostics updated")
+        } else {
+            DaemonCodeAnalyzer::class.java.getMethod("restart", com.intellij.psi.PsiFile::class.java)
+                .invoke(analyzer, psi)
         }
     }
 
@@ -202,8 +214,9 @@ class SigoBuildService(private val project: Project) : Disposable {
 
         fun diagnostic(d: SigoDiagnostic) {
             val kind = if (d.severity == "warning") MessageEvent.Kind.WARNING else MessageEvent.Kind.ERROR
-            val position = FilePosition(File(d.file), (d.line - 1).coerceAtLeast(0), (d.column - 1).coerceAtLeast(0))
-            manager.onEvent(id, SigoFileMessageEvent(id, kind, GROUP, d.message, position))
+            val path = Path.of(d.file)
+            val position = createFilePosition(path, (d.line - 1).coerceAtLeast(0), (d.column - 1).coerceAtLeast(0))
+            manager.onEvent(id, SigoFileMessageEvent(id, kind, GROUP, d.message, path, position))
         }
 
         fun size(core: String, report: JsonObject?) {

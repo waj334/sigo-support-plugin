@@ -6,7 +6,7 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
@@ -131,7 +131,7 @@ class SigoDaemonWidget(private val project: Project) : StatusBarWidget, StatusBa
             group.add(object : DumbAwareAction(SigoBundle.message("daemon.widget.log"), null, AllIcons.Actions.ShowAsTree) {
                 override fun actionPerformed(e: AnActionEvent) {
                     val file = LocalFileSystem.getInstance().refreshAndFindFileByPath(st.log) ?: return
-                    FileEditorManager.getInstance(project).openFile(file, true)
+                    OpenFileDescriptor(project, file).navigate(true)
                 }
             })
             group.add(object : DumbAwareAction(SigoBundle.message("daemon.widget.stop"), null, AllIcons.Actions.Suspend) {

@@ -18,6 +18,8 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.pom.Navigatable
+import java.io.File
+import java.nio.file.Path
 
 // Build tool window events. The platform's own implementations
 // (com.intellij.build.events.impl) are internal from 2026.3, and their
@@ -82,19 +84,36 @@ internal open class SigoMessageEvent(
     override fun getDescription(): String = details
 }
 
+/**
+ * Constructs a [FilePosition] using the `Path` constructor added in 2025.3+,
+ * falling back to the `File` constructor on 2025.1–2025.2.
+ */
+internal fun createFilePosition(file: Path, line: Int, column: Int): FilePosition {
+    return try {
+        FilePosition::class.java
+            .getConstructor(Path::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            .newInstance(file, line, column)
+    } catch (_: NoSuchMethodException) {
+        FilePosition::class.java
+            .getConstructor(File::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            .newInstance(file.toFile(), line, column)
+    }
+}
+
 /** A message at a file position; it navigates to the position. */
 internal class SigoFileMessageEvent(
     parentId: Any,
     private val kind: MessageEvent.Kind,
     group: String,
     message: String,
+    private val file: Path,
     private val position: FilePosition,
 ) : SigoMessageEvent(parentId, kind, group, message, message), FileMessageEvent {
     override fun getFilePosition(): FilePosition = position
 
     override fun getNavigatable(project: Project): Navigatable? {
-        val file = LocalFileSystem.getInstance().findFileByIoFile(position.file) ?: return null
-        return OpenFileDescriptor(project, file, position.startLine, position.startColumn.coerceAtLeast(0))
+        val vfile = LocalFileSystem.getInstance().findFileByNioFile(file) ?: return null
+        return OpenFileDescriptor(project, vfile, position.startLine, position.startColumn.coerceAtLeast(0))
     }
 
     override fun getResult(): FileMessageEventResult = object : FileMessageEventResult {

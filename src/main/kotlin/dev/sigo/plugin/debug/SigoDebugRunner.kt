@@ -121,7 +121,6 @@ class SigoDebugRunner : GenericProgramRunner<RunnerSettings>() {
          * deprecated there and reported as an error in split debugger mode.
          * 2025.1 has only `startSession`, so the builder is found reflectively.
          */
-        @Suppress("DEPRECATION")
         fun startSession(manager: XDebuggerManager, environment: ExecutionEnvironment, starter: XDebugProcessStarter): RunContentDescriptor {
             val newBuilder = manager.javaClass.methods.firstOrNull {
                 it.name == "newSessionBuilder" && it.parameterCount == 1 && it.parameterTypes[0] == XDebugProcessStarter::class.java
@@ -137,7 +136,14 @@ class SigoDebugRunner : GenericProgramRunner<RunnerSettings>() {
                 val result = unwrap { startMethod.invoke(builder) }
                 return unwrap { descriptorMethod.invoke(result) } as RunContentDescriptor
             }
-            return manager.startSession(environment, starter).runContentDescriptor
+            val startLegacy = XDebuggerManager::class.java.getMethod(
+                "startSession",
+                ExecutionEnvironment::class.java,
+                XDebugProcessStarter::class.java,
+            )
+            val session = unwrap { startLegacy.invoke(manager, environment, starter) }
+            val getDescriptor = XDebugSession::class.java.getMethod("getRunContentDescriptor")
+            return unwrap { getDescriptor.invoke(session) } as RunContentDescriptor
         }
 
         private fun unwrap(call: () -> Any?): Any = try {
