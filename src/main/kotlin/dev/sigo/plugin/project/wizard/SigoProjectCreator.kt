@@ -139,11 +139,21 @@ object SigoProjectCreator {
         } catch (e: SigocException) {
             null
         }
+        val modules = SigoProjectTemplate.modules(settings)
+        val recommended = try {
+            Sigoc.ideVersion().recommendedModules
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        val moduleSpecs = modules.map { mod ->
+            val ver = recommended[mod]?.takeIf { it.isNotBlank() } ?: "latest"
+            "$mod@$ver"
+        }
+
         val goMod = dir.resolve("go.mod")
         if (go == null) {
             if (!Files.exists(goMod)) Files.writeString(goMod, SigoProjectTemplate.fallbackGoMod(modulePath))
-            throw SigocException(SigoBundle.message("wizard.setup.no.go",
-                SigoProjectTemplate.modules(settings).joinToString(" ") { "$it@latest" }))
+            throw SigocException(SigoBundle.message("wizard.setup.no.go", moduleSpecs.joinToString(" ")))
         }
         if (!Files.exists(goMod)) {
             val init = runGo(go, dir, "mod", "init", modulePath)
@@ -152,9 +162,8 @@ object SigoProjectCreator {
                 LOG.info("go mod init failed: $init")
             }
         }
-        val modules = SigoProjectTemplate.modules(settings)
         indicator.text = SigoBundle.message("wizard.setup.chip", modules.joinToString(", "))
-        runGo(go, dir, "get", *modules.map { "$it@latest" }.toTypedArray())?.let {
+        runGo(go, dir, "get", *moduleSpecs.toTypedArray())?.let {
             throw SigocException(SigoBundle.message("wizard.setup.get.failed", modules.joinToString(", "), it))
         }
         // go get marks the requirement indirect until a package imports it;

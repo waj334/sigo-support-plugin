@@ -10,6 +10,7 @@ import com.google.gson.annotations.SerializedName
 data class IdeVersion(
     val sigoc: String = "",
     val ideInterface: Int = 0,
+    val recommendedModules: Map<String, String> = emptyMap(),
 )
 
 /** `sigoc ide info --json`. */
