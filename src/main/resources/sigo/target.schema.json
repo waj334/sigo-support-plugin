@@ -290,6 +290,14 @@
             ],
             "type": "string"
           },
+          "gc": {
+            "description": "Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag).",
+            "enum": [
+              "default",
+              "none"
+            ],
+            "type": "string"
+          },
           "linkerDefines": {
             "additionalProperties": {
               "type": "string"
@@ -652,6 +660,14 @@
       "enum": [
         "softfp",
         "hardfp"
+      ],
+      "type": "string"
+    },
+    "gc": {
+      "description": "Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag).",
+      "enum": [
+        "default",
+        "none"
       ],
       "type": "string"
     },

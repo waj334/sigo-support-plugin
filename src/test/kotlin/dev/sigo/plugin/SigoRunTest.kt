@@ -124,6 +124,38 @@ class SigoRunTest : BasePlatformTestCase() {
         )
     }
 
+    fun testGcFlagAcrossRunKinds() {
+        val active = SigoTarget(configFile = "/p/target.yaml")
+
+        val buildOpts = options(SigoRunKind.BUILD) { gc = "none" }
+        assertEquals(
+            listOf("build", "--json", "--no-tui", "/p/target.yaml", "--gc", "none"),
+            SigoCommand.args(SigoRunKind.BUILD, buildOpts, active, null),
+        )
+
+        val flashOpts = options(SigoRunKind.FLASH) { gc = "none" }
+        assertEquals(
+            listOf("flash", "--json", "--no-tui", "/p/target.yaml", "--gc", "none"),
+            SigoCommand.args(SigoRunKind.FLASH, flashOpts, active, null),
+        )
+        assertEquals(
+            listOf("/p/target.yaml", "--gc", "none"),
+            SigoCommand.debugArgs(SigoRunKind.FLASH, flashOpts, active, null),
+        )
+
+        val debugOpts = options(SigoRunKind.DEBUG) { gc = "default" }
+        assertEquals(
+            listOf("/p/target.yaml", "--gc", "default"),
+            SigoCommand.debugArgs(SigoRunKind.DEBUG, debugOpts, active, null),
+        )
+
+        val testOpts = options(SigoRunKind.TEST) { useActiveTarget = false; gc = "none" }
+        assertEquals(
+            listOf("test", "--json", "--no-tui", "--gc", "none"),
+            SigoCommand.args(SigoRunKind.TEST, testOpts, active, null),
+        )
+    }
+
     /** Tests run in QEMU by default, so no target, programmer or device. */
     fun testTestsDefaultToQemu() {
         val o = options(SigoRunKind.TEST) { useActiveTarget = false; runPattern = "^TestAdd$"; short = true }

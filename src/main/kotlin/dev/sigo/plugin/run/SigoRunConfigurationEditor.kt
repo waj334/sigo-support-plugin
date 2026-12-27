@@ -76,6 +76,10 @@ class SigoRunConfigurationEditor(private val project: Project, private val kind:
                     checkBox(SigoBundle.message("run.editor.debug")).bindSelected({ model.debugInfo }, { model.debugInfo = it })
                 }
             }
+            row(SigoBundle.message("run.editor.gc")) {
+                comboBox(listOf("", "default", "none")).bindItem({ model.gc.orEmpty() }, { model.gc = it.orEmpty() })
+                    .comment(SigoBundle.message("run.editor.gc.comment"))
+            }
         }
 
         if (kind != SigoRunKind.BUILD) {
