@@ -577,14 +577,16 @@ class SigoDebugProcess(
             val activeId = active?.int("id") ?: threadId
             stackTrace(activeId, 0, FRAMES).thenApply { frames ->
                 SuspendContext(list.map { t ->
-                    Stack(t.int("id"), t.str("name"), if (t.int("id") == activeId) frames.firstOrNull() else null)
+                    Stack(t.int("id"), t.str("name"), if (t.int("id") == activeId) frames else null)
                 }, activeId)
             }
         }.thenAccept { context ->
-            report(context, body)
+            if (!session.isStopped) report(context, body)
         }.exceptionally { error ->
-            LOG.warn("building the stop", error)
-            session.positionReached(SuspendContext(emptyList(), threadId))
+            if (!session.isStopped) {
+                LOG.warn("building the stop", error)
+                session.positionReached(SuspendContext(emptyList(), threadId))
+            }
             null
         }
     }
@@ -660,6 +662,7 @@ class SigoDebugProcess(
             if (instruction) put("granularity", "instruction")
         }
         client.request(command, args).exceptionally { error ->
+            if (session.isStopped) return@exceptionally null
             val message = messageOf(error)
             if (message.contains("hardware breakpoint", ignoreCase = true)) {
                 session.reportError(SigoBundle.message("debug.error.hw.breakpoints", message))
@@ -701,7 +704,7 @@ class SigoDebugProcess(
 
     private fun reset(halt: Boolean) {
         client.request("sigo/reset", mapOf("halt" to halt)).exceptionally { error ->
-            session.reportError(SigoBundle.message("debug.reset.failed", messageOf(error)))
+            if (!session.isStopped) session.reportError(SigoBundle.message("debug.reset.failed", messageOf(error)))
             null
         }
     }
@@ -726,7 +729,10 @@ class SigoDebugProcess(
     override fun startStepOut(context: XSuspendContext?) = command("stepOut", context)
 
     override fun startPausing() {
-        client.request("pause", mapOf("threadId" to 1))
+        client.request("pause", mapOf("threadId" to 1)).exceptionally { error ->
+            if (!session.isStopped) session.reportError(messageOf(error))
+            null
+        }
     }
 
     override fun runToPosition(position: XSourcePosition, context: XSuspendContext?) {
@@ -772,13 +778,22 @@ class SigoDebugProcess(
         }
     }
 
-    inner class Stack(val threadId: Int, name: String, private val top: Frame?) :
+    inner class Stack(val threadId: Int, name: String, initialFrames: List<Frame>? = null) :
         XExecutionStack(name.ifEmpty { "Thread $threadId" }, AllIcons.Debugger.ThreadSuspended) {
-        private val topFrame = top?.let { StackFrame(it) }
+        private val topFrame = initialFrames?.firstOrNull()?.let { StackFrame(it) }
+        private val cachedFrames = java.util.concurrent.atomic.AtomicReference(initialFrames)
 
         override fun getTopFrame(): XStackFrame? = topFrame
 
         override fun computeStackFrames(firstFrameIndex: Int, container: XStackFrameContainer) {
+            if (firstFrameIndex == 0) {
+                val initial = cachedFrames.getAndSet(null)
+                if (initial != null) {
+                    val list = initial.mapIndexed { i, f -> if (i == 0 && topFrame != null) topFrame else StackFrame(f) }
+                    container.addStackFrames(list, initial.size < FRAMES)
+                    return
+                }
+            }
             stackTrace(threadId, firstFrameIndex, FRAMES).thenAccept { frames ->
                 val list = frames.mapIndexed { i, f -> if (i == 0 && firstFrameIndex == 0 && topFrame != null) topFrame else StackFrame(f) }
                 container.addStackFrames(list, frames.size < FRAMES)
