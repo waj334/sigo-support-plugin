@@ -2,11 +2,15 @@ package dev.sigo.plugin.lang
 
 import com.goide.psi.GoConstDeclaration
 import com.goide.psi.GoFile
+import com.goide.psi.GoFunctionLit
 import com.goide.psi.GoFunctionOrMethodDeclaration
 import com.goide.psi.GoGoStatement
+import com.goide.psi.GoMethodSpec
 import com.goide.psi.GoTypeDeclaration
+import com.goide.psi.GoTypeSpec
 import com.goide.psi.GoVarDeclaration
 import com.goide.psi.GoVarSpec
+import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -100,21 +104,30 @@ object DirectivePlacement {
 
     /**
      * The kinds [element] counts as, in the directive table's terms: func,
-     * bodyless-func, var, go-statement; or local-var, const, type, other.
+     * bodyless-func, var, go-statement, type, interface-method, closure; or
+     * local-var, const, other.
      */
-    fun kinds(element: PsiElement?): Set<String> = when (element) {
-        is GoFunctionOrMethodDeclaration ->
-            if (element.block == null) setOf("func", "bodyless-func") else setOf("func")
-        is GoVarDeclaration -> if (element.parent is GoFile) setOf("var") else setOf("local-var")
-        is GoVarSpec -> if (element.parent is GoVarDeclaration && element.parent.parent is GoFile) setOf("var") else setOf("local-var")
-        is GoGoStatement -> setOf("go-statement")
-        is GoConstDeclaration -> setOf("const")
-        is GoTypeDeclaration -> setOf("type")
-        else -> {
-            // A statement wrapper around a go statement or local var.
-            val child = element?.firstChild
-            if (child is GoGoStatement || child is GoVarDeclaration) kinds(child) else setOf("other")
+    fun kinds(element: PsiElement?): Set<String> {
+        val base = when (element) {
+            is GoFunctionOrMethodDeclaration ->
+                if (element.block == null) setOf("func", "bodyless-func") else setOf("func")
+            is GoMethodSpec -> setOf("interface-method")
+            is GoVarDeclaration -> if (element.parent is GoFile) setOf("var") else setOf("local-var")
+            is GoVarSpec -> if (element.parent is GoVarDeclaration && element.parent.parent is GoFile) setOf("var") else setOf("local-var")
+            is GoGoStatement -> setOf("go-statement")
+            is GoConstDeclaration -> setOf("const")
+            is GoTypeDeclaration, is GoTypeSpec -> setOf("type")
+            is GoFunctionLit -> setOf("closure")
+            else -> {
+                // A statement wrapper around a go statement or local var.
+                val child = element?.firstChild
+                if (child is GoGoStatement || child is GoVarDeclaration) kinds(child) else setOf("other")
+            }
         }
+        if (element != null && "closure" !in base && PsiTreeUtil.findChildOfType(element, GoFunctionLit::class.java) != null) {
+            return base + "closure"
+        }
+        return base
     }
 
     /** The directive comments directly above [declaration]. */

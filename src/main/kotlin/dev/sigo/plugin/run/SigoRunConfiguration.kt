@@ -58,6 +58,8 @@ class SigoRunOptions : LocatableRunConfigurationOptions() {
     var opt by string("")
     /** Garbage collector mode (--gc); empty keeps sigoc's default. */
     var gc by string("")
+    /** Borrow-checker safety mode (--safety); empty keeps the target's default. */
+    var safety by string("")
     var debugInfo by property(false)
 
     /** Flash and hardware tests. Empty programmer: the target's, else auto. */

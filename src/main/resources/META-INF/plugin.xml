@@ -51,6 +51,27 @@
         <typedHandler implementation="dev.sigo.plugin.lang.SigoDirectiveTypedHandler"/>
         <lang.documentationProvider language="go" order="first"
                                     implementationClass="dev.sigo.plugin.lang.SigoDirectiveDocumentationProvider"/>
+        <lang.documentationProvider language="go" order="after SigoDirectiveDocumentationProvider"
+                                    implementationClass="dev.sigo.plugin.lang.SigoOwnershipDocumentationProvider"/>
+        <codeInsight.declarativeInlayProvider
+                providerId="sigo.ownership.hints"
+                language="go"
+                implementationClass="dev.sigo.plugin.lang.SigoOwnershipInlayHintsProvider"
+                isEnabledByDefault="true"
+                group="TYPES_GROUP"
+                bundle="messages.SigoBundle"
+                nameKey="inlay.ownership.name"
+                descriptionKey="inlay.ownership.description"/>
+        <intentionAction>
+            <language>go</language>
+            <className>dev.sigo.plugin.lang.SigoPinLifetimeDirectiveIntention</className>
+            <categoryKey>inspection.group</categoryKey>
+        </intentionAction>
+        <intentionAction>
+            <language>go</language>
+            <className>dev.sigo.plugin.lang.SigoPinReceiverDirectiveIntention</className>
+            <categoryKey>inspection.group</categoryKey>
+        </intentionAction>
         <localInspection language="go" shortName="SigoDirective" key="inspection.directive.name"
                          groupKey="inspection.group" enabledByDefault="true" level="WARNING"
                          implementationClass="dev.sigo.plugin.lang.SigoDirectiveInspection"/>

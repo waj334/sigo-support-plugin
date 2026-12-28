@@ -156,6 +156,32 @@ class SigoRunTest : BasePlatformTestCase() {
         )
     }
 
+    fun testSafetyFlagAcrossRunKinds() {
+        val active = SigoTarget(configFile = "/p/target.yaml")
+
+        val buildOpts = options(SigoRunKind.BUILD) { safety = "strict" }
+        assertEquals(
+            listOf("build", "--json", "--no-tui", "/p/target.yaml", "--safety", "strict"),
+            SigoCommand.args(SigoRunKind.BUILD, buildOpts, active, null),
+        )
+
+        val flashOpts = options(SigoRunKind.FLASH) { safety = "check" }
+        assertEquals(
+            listOf("flash", "--json", "--no-tui", "/p/target.yaml", "--safety", "check"),
+            SigoCommand.args(SigoRunKind.FLASH, flashOpts, active, null),
+        )
+        assertEquals(
+            listOf("/p/target.yaml", "--safety", "check"),
+            SigoCommand.debugArgs(SigoRunKind.FLASH, flashOpts, active, null),
+        )
+
+        val testOpts = options(SigoRunKind.TEST) { useActiveTarget = false; safety = "strict" }
+        assertEquals(
+            listOf("test", "--json", "--no-tui", "--safety", "strict"),
+            SigoCommand.args(SigoRunKind.TEST, testOpts, active, null),
+        )
+    }
+
     /** Tests run in QEMU by default, so no target, programmer or device. */
     fun testTestsDefaultToQemu() {
         val o = options(SigoRunKind.TEST) { useActiveTarget = false; runPattern = "^TestAdd$"; short = true }

@@ -158,6 +158,27 @@ object Sigoc {
 
     fun directives(): DirectiveList = runJson(null, "ide", "directives", "--json")
 
+    /**
+     * `sigoc ide ownership`: inferred and explicit lifetimes, pointer-receiver
+     * mutability, and affine/drop type classifications for [packageDir].
+     */
+    fun ownership(
+        workDir: Path,
+        configFile: String? = null,
+        core: String? = null,
+        cpu: String? = null,
+        float: String? = null,
+        packageDir: String? = null,
+    ): OwnershipReport {
+        val args = mutableListOf("ide", "ownership", "--json")
+        if (!configFile.isNullOrEmpty()) args += listOf("--config", configFile)
+        if (!core.isNullOrEmpty()) args += listOf("--core", core)
+        if (!cpu.isNullOrEmpty()) args += listOf("--cpu", cpu)
+        if (!float.isNullOrEmpty()) args += listOf("--float", float)
+        if (!packageDir.isNullOrEmpty()) args += packageDir
+        return runJson(workDir, *args.toTypedArray())
+    }
+
     fun targets(workDir: Path?): List<TargetSummary> {
         val text = runText(workDir, "targets", "--json", timeoutMs = 120_000)
         return gson.fromJson(text, Array<TargetSummary>::class.java)?.toList().orEmpty()

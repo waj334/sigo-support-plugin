@@ -28,6 +28,7 @@ data class IdeInfo(
     /** The selected core's GOOS and GOARCH, which select _arm.go-style files. */
     val goos: String = "",
     val goarch: String = "",
+    val safety: String = "",
     val cores: List<CoreInfo> = emptyList(),
     val targetError: String = "",
 )
@@ -41,6 +42,7 @@ data class CoreInfo(
     val goos: String = "",
     val goarch: String = "",
     val float: String = "",
+    val safety: String = "",
     val activeTags: List<String> = emptyList(),
     val outputElf: String = "",
     val programmer: String = "",
@@ -154,4 +156,74 @@ data class DoctorItem(
     val status: String = "",
     val required: Boolean = false,
     val detail: String = "",
+)
+
+/** `sigoc ide ownership --json`. */
+data class OwnershipReport(
+    val ideInterface: Int = 0,
+    val safety: String = "",
+    @SerializedName("package") val packagePath: String = "",
+    val functions: List<FuncOwnership> = emptyList(),
+    val types: List<TypeOwnership> = emptyList(),
+    val diagnostics: List<OwnershipDiagnostic> = emptyList(),
+)
+
+data class FuncOwnership(
+    val symbol: String = "",
+    val name: String = "",
+    @SerializedName("package") val packagePath: String = "",
+    val file: String = "",
+    val line: Int = 0,
+    val column: Int = 0,
+    val safe: Boolean = false,
+    val trusted: Boolean = false,
+    val dropType: String = "",
+    val receiver: ReceiverOwnership? = null,
+    val lifetime: LifetimeOwnership? = null,
+)
+
+data class ReceiverOwnership(
+    /** ro, mut, or move. */
+    val mode: String = "",
+    val explicit: Boolean = false,
+)
+
+data class LifetimeOwnership(
+    val explicit: Boolean = false,
+    val disjoint: Boolean = false,
+    val returns: List<ReturnLifetime> = emptyList(),
+)
+
+data class ReturnLifetime(
+    val index: Int = 0,
+    val params: List<String> = emptyList(),
+)
+
+data class TypeOwnership(
+    val symbol: String = "",
+    val name: String = "",
+    @SerializedName("package") val packagePath: String = "",
+    val file: String = "",
+    val line: Int = 0,
+    /** affine or copy. */
+    val kind: String = "",
+    val explicitAffine: Boolean = false,
+    val affineReason: String = "",
+    val dropMethod: String = "",
+)
+
+data class OwnershipDiagnosticNote(
+    val file: String = "",
+    val line: Int = 0,
+    val column: Int = 0,
+    val message: String = "",
+)
+
+data class OwnershipDiagnostic(
+    val file: String = "",
+    val line: Int = 0,
+    val column: Int = 0,
+    val severity: String = "",
+    val message: String = "",
+    val notes: List<OwnershipDiagnosticNote> = emptyList(),
 )

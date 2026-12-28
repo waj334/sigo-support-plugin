@@ -80,6 +80,10 @@ class SigoRunConfigurationEditor(private val project: Project, private val kind:
                 comboBox(listOf("", "default", "none")).bindItem({ model.gc.orEmpty() }, { model.gc = it.orEmpty() })
                     .comment(SigoBundle.message("run.editor.gc.comment"))
             }
+            row(SigoBundle.message("run.editor.safety")) {
+                comboBox(listOf("", "off", "check", "strict")).bindItem({ model.safety.orEmpty() }, { model.safety = it.orEmpty() })
+                    .comment(SigoBundle.message("run.editor.safety.comment"))
+            }
         }
 
         if (kind != SigoRunKind.BUILD) {

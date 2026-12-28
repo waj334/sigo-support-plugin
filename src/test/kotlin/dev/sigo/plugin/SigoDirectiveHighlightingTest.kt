@@ -117,7 +117,43 @@ class SigoDirectiveHighlightingTest : BasePlatformTestCase() {
     fun testCompletesAfterPrefix() {
         myFixture.configureByText("c.go", "package main\n\n//sigo:<caret>\nfunc f() {}\n")
         val items = myFixture.completeBasic()?.map { it.lookupString }.orEmpty()
-        assertTrue(items.toString(), "sigo:interrupt" in items && "sigo:define" in items)
+        assertTrue(items.toString(), "sigo:interrupt" in items && "sigo:define" in items && "sigo:lifetime" in items && "sigo:affine" in items)
         assertFalse(items.toString(), "go:embed" in items)
+    }
+
+    fun testOwnershipDirectivesAccepted() {
+        myFixture.configureByText(
+            "safe_ops.go",
+            """
+            //sigo:safe
+            package main
+
+            //sigo:affine
+            type Guard struct{}
+
+            //sigo:drop
+            func (g *Guard) Unlock() {}
+
+            //sigo:ro
+            func (g *Guard) Peek() int { return 0 }
+
+            //sigo:mut
+            func (g *Guard) Reset() {}
+
+            //sigo:lifetime a|b
+            func pick(a, b int) int { return a }
+
+            //sigo:trusted
+            func rawBridge() {}
+
+            type Reader interface {
+                //sigo:ro
+                Len() int
+                //sigo:move
+                Close()
+            }
+            """.trimIndent(),
+        )
+        myFixture.checkHighlighting(true, false, true)
     }
 }

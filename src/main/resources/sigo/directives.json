@@ -35,14 +35,14 @@
         "sigo",
         "go"
       ],
-      "syntax": "[LocalName] [LinkName]",
+      "syntax": "[LinkName]",
       "minArgs": 0,
-      "maxArgs": 2,
+      "maxArgs": 1,
       "appliesTo": [
         "func",
         "var"
       ],
-      "doc": "Exports the symbol with external linkage under LinkName (or its Go name if omitted). Supports both attached and file-scoped two-argument LocalName LinkName forms."
+      "doc": "Exports the symbol with external linkage under LinkName, or under its Go name if LinkName is omitted."
     },
     {
       "name": "extern",
@@ -50,14 +50,14 @@
         "sigo",
         "go"
       ],
-      "syntax": "[LocalName] \u003cLinkName\u003e",
+      "syntax": "\u003cLinkName\u003e",
       "minArgs": 1,
-      "maxArgs": 2,
+      "maxArgs": 1,
       "appliesTo": [
         "bodyless-func",
         "var"
       ],
-      "doc": "Binds a body-less Go declaration to the external C or assembly symbol \u003cLinkName\u003e. Supports both attached and file-scoped two-argument LocalName LinkName forms."
+      "doc": "Binds a body-less Go declaration to the external C or assembly symbol \u003cLinkName\u003e."
     },
     {
       "name": "linkname",
@@ -65,14 +65,14 @@
         "sigo",
         "go"
       ],
-      "syntax": "[LocalName] \u003cLinkName\u003e",
+      "syntax": "\u003cLinkName\u003e",
       "minArgs": 1,
-      "maxArgs": 2,
+      "maxArgs": 1,
       "appliesTo": [
         "func",
         "var"
       ],
-      "doc": "Emits or binds the symbol under \u003cLinkName\u003e instead of its Go name."
+      "doc": "Emits the symbol under \u003cLinkName\u003e instead of its Go name."
     },
     {
       "name": "linkage",
@@ -131,6 +131,34 @@
         "func"
       ],
       "doc": "Marks the function nosplit."
+    },
+    {
+      "name": "inline",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func"
+      ],
+      "doc": "Inlines the function at every call, at every optimization level. Parameters the body only reads get no stack slot."
+    },
+    {
+      "name": "noinline",
+      "prefixes": [
+        "sigo",
+        "go"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func"
+      ],
+      "doc": "Prevents the function from being inlined by either GoIR or LLVM at any optimization level."
     },
     {
       "name": "nowritebarrier",
@@ -213,6 +241,117 @@
         "var"
       ],
       "doc": "Embeds files matching the patterns, as in standard Go."
+    },
+    {
+      "name": "affine",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "type"
+      ],
+      "doc": "Marks a custom struct or type as affine (move-only): assignments and by-value calls move ownership instead of copying."
+    },
+    {
+      "name": "drop",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func"
+      ],
+      "doc": "Registers a pointer-receiver method (such as Free or Drop) as the deterministic drop method for its receiver type."
+    },
+    {
+      "name": "lifetime",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "\u003cMapping\u003e [disjoint]",
+      "minArgs": 1,
+      "maxArgs": -1,
+      "appliesTo": [
+        "func",
+        "interface-method"
+      ],
+      "doc": "Declares which input parameter(s) each returned borrow derives from, positionally separated by commas (use | for unions, _ for non-borrow returns, and trailing disjoint for non-overlapping mutable outputs)."
+    },
+    {
+      "name": "ro",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func",
+        "interface-method"
+      ],
+      "doc": "Marks a pointer receiver or interface method receiver as read-only (\u0026self); writes through the receiver are rejected by the borrow checker."
+    },
+    {
+      "name": "mut",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func",
+        "interface-method"
+      ],
+      "doc": "Marks a pointer receiver or interface method receiver as exclusive mutable (\u0026mut self)."
+    },
+    {
+      "name": "move",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func",
+        "interface-method",
+        "closure"
+      ],
+      "doc": "Marks an interface method as consuming (self, moving the receiver) or forces a closure literal to capture referenced variables by value."
+    },
+    {
+      "name": "trusted",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func",
+        "file"
+      ],
+      "doc": "Marks a function or file/package as trusted, permitting mem.UnsafeRaw*, unsafe, and raw MMIO inside verified wrappers."
+    },
+    {
+      "name": "safe",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "",
+      "minArgs": 0,
+      "maxArgs": 0,
+      "appliesTo": [
+        "func",
+        "file"
+      ],
+      "doc": "Opts a function or file/package into strict borrow checking and zero-implicit-GC-allocation enforcement."
     }
   ]
 }

@@ -32,6 +32,16 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
 
+/** An auxiliary note attached to a [SigoDiagnostic] (e.g. borrow origin or last use). */
+data class SigoDiagnosticNote(
+    val file: String,
+    /** 1-based. */
+    val line: Int,
+    /** 1-based; 0 when unknown. */
+    val column: Int,
+    val message: String,
+)
+
 /** A compiler diagnostic from `sigoc build --json`. */
 data class SigoDiagnostic(
     val file: String,
@@ -42,6 +52,7 @@ data class SigoDiagnostic(
     /** error or warning. */
     val severity: String,
     val message: String,
+    val notes: List<SigoDiagnosticNote> = emptyList(),
 )
 
 /**
@@ -52,6 +63,7 @@ data class SigoDiagnostic(
 @Service(Service.Level.PROJECT)
 class SigoBuildService(private val project: Project) : Disposable {
     private val diagnostics = ConcurrentHashMap<String, List<SigoDiagnostic>>()
+    private val diagnosticNotes = ConcurrentHashMap<String, List<SigoDiagnosticNote>>()
     private val saveAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
 
     @Volatile
@@ -59,6 +71,9 @@ class SigoBuildService(private val project: Project) : Disposable {
 
     /** The diagnostics of the last build for [path]. */
     fun diagnosticsFor(path: String): List<SigoDiagnostic> = diagnostics[normalize(path)].orEmpty()
+
+    /** Auxiliary diagnostic notes (e.g. borrow start / last use) targeting [path]. */
+    fun notesFor(path: String): List<SigoDiagnosticNote> = diagnosticNotes[normalize(path)].orEmpty()
 
     /** Builds after [delayMs] of quiet, for diagnostics on save. */
     fun scheduleBuild(delayMs: Long = 1000) {
@@ -148,9 +163,21 @@ class SigoBuildService(private val project: Project) : Disposable {
      * configuration.
      */
     fun publishDiagnostics(found: Map<String, List<SigoDiagnostic>>) {
-        val touched = diagnostics.keys + found.keys
+        val notesByFile = mutableMapOf<String, MutableList<SigoDiagnosticNote>>()
+        for (list in found.values) {
+            for (d in list) {
+                for (n in d.notes) {
+                    if (n.file.isNotEmpty() && n.line > 0) {
+                        notesByFile.getOrPut(normalize(n.file)) { mutableListOf() } += n
+                    }
+                }
+            }
+        }
+        val touched = diagnostics.keys + diagnosticNotes.keys + found.keys + notesByFile.keys
         diagnostics.clear()
         diagnostics.putAll(found)
+        diagnosticNotes.clear()
+        diagnosticNotes.putAll(notesByFile)
         ApplicationManager.getApplication().invokeLater({ rehighlight(touched) }, project.disposed)
     }
 
@@ -217,6 +244,11 @@ class SigoBuildService(private val project: Project) : Disposable {
             val path = Path.of(d.file)
             val position = createFilePosition(path, (d.line - 1).coerceAtLeast(0), (d.column - 1).coerceAtLeast(0))
             manager.onEvent(id, SigoFileMessageEvent(id, kind, GROUP, d.message, path, position))
+            for (note in d.notes) {
+                val notePath = if (note.file.isNotEmpty()) Path.of(note.file) else path
+                val notePos = createFilePosition(notePath, (note.line - 1).coerceAtLeast(0), (note.column - 1).coerceAtLeast(0))
+                manager.onEvent(id, SigoFileMessageEvent(id, MessageEvent.Kind.INFO, GROUP, "note: ${note.message}", notePath, notePos))
+            }
         }
 
         fun size(core: String, report: JsonObject?) {
@@ -255,12 +287,30 @@ class SigoBuildService(private val project: Project) : Disposable {
         /** A diagnostic event, or null when [event] isn't one. */
         internal fun diagnosticOf(event: JsonObject): SigoDiagnostic? {
             if (event.str("event") != "diagnostic") return null
+            val notes = buildList {
+                val arr = event.get("notes")?.takeIf { it.isJsonArray }?.asJsonArray ?: return@buildList
+                for (el in arr) {
+                    val obj = el.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                    val msg = obj.str("message")
+                    if (msg.isNotEmpty()) {
+                        add(
+                            SigoDiagnosticNote(
+                                file = obj.str("file").takeIf { it.isNotEmpty() }?.let(::normalize).orEmpty(),
+                                line = obj.int("line"),
+                                column = obj.int("column"),
+                                message = msg,
+                            ),
+                        )
+                    }
+                }
+            }
             return SigoDiagnostic(
                 file = normalize(event.str("file")),
                 line = event.int("line"),
                 column = event.int("column"),
                 severity = event.str("severity").ifEmpty { "error" },
                 message = event.str("message"),
+                notes = notes,
             )
         }
     }

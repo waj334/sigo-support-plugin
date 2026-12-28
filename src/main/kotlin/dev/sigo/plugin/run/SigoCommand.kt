@@ -36,6 +36,7 @@ object SigoCommand {
         target?.let { addAll(it.buildArgs()) }
         o.opt?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("-O", it)) }
         o.gc?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("--gc", it)) }
+        o.safety?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("--safety", it)) }
         val backend = debugger?.takeIf { it.isNotEmpty() }
             ?: o.programmer?.takeIf { it.isNotEmpty() && (kind == SigoRunKind.DEBUG || it in DEBUG_BACKENDS) }
         backend?.let { addAll(listOf("-p", it)) }
@@ -80,6 +81,7 @@ object SigoCommand {
 
         o.opt?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("-O", it)) }
         o.gc?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("--gc", it)) }
+        o.safety?.takeIf { it.isNotEmpty() }?.let { addAll(listOf("--safety", it)) }
         if (o.debugInfo) add("-g")
 
         val onHardware = kind == SigoRunKind.FLASH || (kind == SigoRunKind.TEST && target != null)
