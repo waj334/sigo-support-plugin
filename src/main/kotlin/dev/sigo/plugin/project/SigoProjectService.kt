@@ -659,6 +659,7 @@ class SigoProjectService(private val project: Project) :
 
         SigoDirectives.getInstance().refresh()
         projectDir?.let { dir -> SigoTargetSchemas.refresh(project, target?.workDir(dir) ?: dir) }
+        dev.sigo.plugin.lsp.SigoLspServerSupportProvider.restartForProject(project)
 
         when {
             info.targetError.isNotEmpty() -> SigoNotifications.warning(

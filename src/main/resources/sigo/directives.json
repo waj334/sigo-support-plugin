@@ -217,6 +217,32 @@
       "doc": "Passes -D\u003cNAME\u003e[=\u003cVALUE\u003e] when preprocessing linker scripts and assembling .s/.S files. VALUE is the rest of the line, verbatim. target.yaml regions and linkerDefines and the -D flag override it."
     },
     {
+      "name": "clib",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "\u003cLib...\u003e",
+      "minArgs": 1,
+      "maxArgs": -1,
+      "appliesTo": [
+        "file"
+      ],
+      "doc": "Links the specified C library (passed as -l\u003cLib\u003e, or verbatim if starting with '-') for packages importing C headers."
+    },
+    {
+      "name": "cflag",
+      "prefixes": [
+        "sigo"
+      ],
+      "syntax": "\u003cFlags...\u003e",
+      "minArgs": 1,
+      "maxArgs": -1,
+      "appliesTo": [
+        "file"
+      ],
+      "doc": "Passes arbitrary Clang compiler flags (-I, -D, -std=..., with ${SRCDIR} expansion) when importing C headers or compiling C sources in this package."
+    },
+    {
       "name": "asset",
       "prefixes": [
         "sigo"

@@ -55,6 +55,15 @@ class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State())
         /** Build the active target after .go files are saved and show its diagnostics in the editor. */
         var diagnosticsOnSave by property(false)
 
+        /** Run `sigoc lsp` for live SiGo C interop, completion, hover, navigation, and diagnostics. */
+        var enableLsp by property(true)
+
+        /** Route Reformat Code / Format on Save in SiGo packages through `sigoc fmt`. */
+        var useSigocFmt by property(true)
+
+        /** Default state of the "Run sigoc fmt" VCS commit check. */
+        var runSigocFmtOnCommit by property(false)
+
         /** Serial console defaults: baud rate and the line ending Enter sends (lf, cr or crlf). */
         var consoleBaud by property(115200)
         var consoleEol by string("lf")
@@ -150,6 +159,24 @@ class SigoSettings : SimplePersistentStateComponent<SigoSettings.State>(State())
         get() = state.diagnosticsOnSave
         set(value) {
             state.diagnosticsOnSave = value
+        }
+
+    var enableLsp: Boolean
+        get() = state.enableLsp
+        set(value) {
+            state.enableLsp = value
+        }
+
+    var useSigocFmt: Boolean
+        get() = state.useSigocFmt
+        set(value) {
+            state.useSigocFmt = value
+        }
+
+    var runSigocFmtOnCommit: Boolean
+        get() = state.runSigocFmtOnCommit
+        set(value) {
+            state.runSigocFmtOnCommit = value
         }
 
     var consoleBaud: Int

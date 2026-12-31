@@ -8,6 +8,55 @@
       "description": "false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag).",
       "type": "boolean"
     },
+    "cModules": {
+      "description": "C header module include directories, defines, compiler flags, and libraries for native C interop.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "cflags": {
+            "description": "Extra Clang compiler flags passed when importing headers.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "defines": {
+            "description": "Preprocessor macros (NAME or NAME=VALUE).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "includeDirs": {
+            "description": "Header search directories, relative to this file or absolute.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ldflags": {
+            "description": "Extra linker flags passed when a header in this module is imported.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "libs": {
+            "description": "Libraries linked when a header in this module is imported (passed as -l\u003cname\u003e).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Optional C import prefix (e.g. 'lwip' or 'mbedtls'); omit to apply to all C imports.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
     "cores": {
       "description": "Images of a multi-core (AMP) target; each core inherits the top-level settings and builds and flashes its own image.",
       "items": {
@@ -16,6 +65,55 @@
           "bootloader": {
             "description": "false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag).",
             "type": "boolean"
+          },
+          "cModules": {
+            "description": "C header module include directories, defines, compiler flags, and libraries for native C interop.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "cflags": {
+                  "description": "Extra Clang compiler flags passed when importing headers.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "defines": {
+                  "description": "Preprocessor macros (NAME or NAME=VALUE).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "includeDirs": {
+                  "description": "Header search directories, relative to this file or absolute.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "ldflags": {
+                  "description": "Extra linker flags passed when a header in this module is imported.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "libs": {
+                  "description": "Libraries linked when a header in this module is imported (passed as -l\u003cname\u003e).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "description": "Optional C import prefix (e.g. 'lwip' or 'mbedtls'); omit to apply to all C imports.",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
           },
           "coroStackSize": {
             "description": "Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K.",

@@ -112,6 +112,16 @@ class SigoConfigurable : BoundConfigurable(SigoBundle.message("plugin.name")) {
                     .bindSelected(settings::diagnosticsOnSave)
                     .comment(SigoBundle.message("settings.diagnostics.on.save.comment"))
             }
+            row {
+                checkBox(SigoBundle.message("settings.enable.lsp"))
+                    .bindSelected(settings::enableLsp)
+                    .comment(SigoBundle.message("settings.enable.lsp.comment"))
+            }
+            row {
+                checkBox(SigoBundle.message("settings.use.sigoc.fmt"))
+                    .bindSelected(settings::useSigocFmt)
+                    .comment(SigoBundle.message("settings.use.sigoc.fmt.comment"))
+            }
         }
         group(SigoBundle.message("settings.group.agents")) {
             lateinit var share: com.intellij.ui.dsl.builder.Cell<javax.swing.JCheckBox>

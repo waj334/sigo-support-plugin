@@ -79,6 +79,10 @@
                          groupKey="inspection.group" enabledByDefault="true" level="WARNING"
                          implementationClass="dev.sigo.plugin.asm.SigoInlineAsmInspection"/>
         <daemon.highlightInfoFilter implementation="dev.sigo.plugin.lang.SigoMissingBodyFilter"/>
+        <daemon.highlightInfoFilter implementation="dev.sigo.plugin.lang.SigoCInteropHighlightFilter"/>
+        <formattingService implementation="dev.sigo.plugin.lang.SigoFormattingService"/>
+        <checkinHandlerFactory implementation="dev.sigo.plugin.vcs.SigoFmtCheckinHandlerFactory"/>
+        <platform.lsp.serverSupportProvider implementation="dev.sigo.plugin.lsp.SigoLspServerSupportProvider"/>
 
         <fileType name="SiGo Assembly" implementationClass="dev.sigo.plugin.asm.SigoAsmFileType"
                   fieldName="INSTANCE" language="SigoAsm" extensions="S"/>
