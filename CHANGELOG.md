@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
+### Added
+
+- Native C interop IDE support: resolve `import "c/..."` system, module, and relative C header imports via `sigoc ide cstubs` (`SigoCImportResolver` and `SigoCStubService`) so GoLand indexes C structs, unions, typedefs, functions, enums, and `#define` constants natively without blocking the EDT.
+- Go-to-Declaration (`Ctrl+Click` / `Ctrl+B`) from C package symbols, types, fields, and keyword C accessors directly to the originating C `.h` header file and line, plus code completion for Go-keyword C identifiers (e.g. `.type`, `.select`, `.default`) and suppression of false Go parser/annotator errors on C interop syntax.
+- `sigoc lsp` language server integration, `sigoc fmt` IDE formatting service (`SigoFormattingService`), and an optional VCS before-commit `sigoc fmt` check, plus `cModules` support in `target.yaml`.
+- Borrow checker and ownership IDE support (`sigoc ide ownership`): inferred mutability and lifetime inlay hints, ownership Quick Documentation, intentions to pin inferred lifetime and receiver directives, strict safety directive highlighting, and safety mode settings in `target.yaml` and run configurations.
+- Garbage collector (`--gc`: `default` / `none`) option in SiGo Build, Flash, Test, and Debug run configurations and the bundled `target.yaml` JSON Schema.
+
+### Fixed
+
+- Harden DAP debug session stop and error callbacks after termination, surface pause request errors, and reuse initial `stackTrace` frames on stop to avoid duplicate requests.
+
+## [0.1.1] - 2026-12-26
+
 ### Added
 
 - SDK setup: stage the SiGo SDK with `sigoc root` and set it as the project's GOROOT; restage it when stale.

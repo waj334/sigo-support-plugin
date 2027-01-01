@@ -16,6 +16,7 @@ data class IdeVersion(
     val hasLsp: Boolean get() = "lsp" in capabilities
     val hasFmt: Boolean get() = "fmt" in capabilities
     val hasCImport: Boolean get() = "cimport" in capabilities
+    val hasCStubs: Boolean get() = "cstubs" in capabilities
 }
 
 /** `sigoc ide info --json`. */
@@ -231,4 +232,20 @@ data class OwnershipDiagnostic(
     val severity: String = "",
     val message: String = "",
     val notes: List<OwnershipDiagnosticNote> = emptyList(),
+)
+
+/** One resolved `"c/..."` Go stub package returned by `sigoc ide cstubs --json`. */
+data class CStubEntry(
+    val importPath: String = "",
+    val packageName: String = "",
+    val stubDir: String = "",
+    val stubFile: String = "",
+    val headerFile: String = "",
+)
+
+/** `sigoc ide cstubs --json`. */
+data class CStubsResult(
+    val ideInterface: Int = 0,
+    val stubsRoot: String = "",
+    val stubs: List<CStubEntry> = emptyList(),
 )

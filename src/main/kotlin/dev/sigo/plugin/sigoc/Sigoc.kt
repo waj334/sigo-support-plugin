@@ -159,6 +159,31 @@ object Sigoc {
     fun directives(): DirectiveList = runJson(null, "ide", "directives", "--json")
 
     /**
+     * `sigoc ide cstubs`: generates Go stub packages for `"c/..."` imports in
+     * [packageDir] using the active target's Clang and sysroot configuration.
+     */
+    fun cstubs(
+        workDir: Path,
+        configFile: String? = null,
+        core: String? = null,
+        cpu: String? = null,
+        float: String? = null,
+        packageDir: String,
+        importPaths: List<String> = emptyList(),
+    ): CStubsResult {
+        val args = mutableListOf("ide", "cstubs", "--json", "--dir", packageDir)
+        if (!configFile.isNullOrEmpty()) {
+            args += listOf("--config", configFile)
+            if (!core.isNullOrEmpty()) args += listOf("--core", core)
+        } else {
+            if (!cpu.isNullOrEmpty()) args += listOf("--cpu", cpu)
+            if (!float.isNullOrEmpty()) args += listOf("--float", float)
+        }
+        args += importPaths
+        return runJson(workDir, *args.toTypedArray(), timeoutMs = 60_000)
+    }
+
+    /**
      * `sigoc ide ownership`: inferred and explicit lifetimes, pointer-receiver
      * mutability, and affine/drop type classifications for [packageDir].
      */

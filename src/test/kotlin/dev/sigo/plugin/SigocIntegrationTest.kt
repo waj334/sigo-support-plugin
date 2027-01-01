@@ -37,6 +37,7 @@ class SigocIntegrationTest : BasePlatformTestCase() {
         sigoc ?: return
         val version = Sigoc.ideVersion()
         assertTrue(version.toString(), version.ideInterface >= Sigoc.MIN_IDE_INTERFACE)
+        assertTrue(version.capabilities.toString(), version.hasLsp && version.hasCStubs)
         assertTrue(Sigoc.directives().directives.any { it.name == "interrupt" })
     }
 

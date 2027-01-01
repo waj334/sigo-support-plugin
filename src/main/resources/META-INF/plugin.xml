@@ -28,6 +28,7 @@
 
     <extensions defaultExtensionNs="com.goide">
         <executorExtension implementation="dev.sigo.plugin.project.SigoTerminalGoRoot"/>
+        <importResolver id="sigoCImport" implementation="dev.sigo.plugin.lang.SigoCImportResolver" order="first"/>
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
@@ -48,6 +49,10 @@
 
         <completion.contributor language="go"
                                 implementationClass="dev.sigo.plugin.lang.SigoDirectiveCompletionContributor"/>
+        <completion.contributor language="go"
+                                implementationClass="dev.sigo.plugin.lang.SigoCKeywordCompletionContributor"/>
+        <gotoDeclarationHandler implementation="dev.sigo.plugin.lang.SigoCStubGotoDeclarationHandler"/>
+        <additionalLibraryRootsProvider implementation="dev.sigo.plugin.lang.SigoCStubRootsProvider"/>
         <typedHandler implementation="dev.sigo.plugin.lang.SigoDirectiveTypedHandler"/>
         <lang.documentationProvider language="go" order="first"
                                     implementationClass="dev.sigo.plugin.lang.SigoDirectiveDocumentationProvider"/>

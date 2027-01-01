@@ -1,40 +1,113 @@
 package dev.sigo.plugin.lang
 
+import com.goide.psi.GoAssignmentStatement
+import com.goide.psi.GoCallExpr
+import com.goide.psi.GoCompositeLit
 import com.goide.psi.GoFile
+import com.goide.psi.GoImportSpec
+import com.goide.psi.GoKey
+import com.goide.psi.GoReferenceExpression
+import com.goide.psi.GoShortVarDeclaration
+import com.goide.psi.GoTypeReferenceExpression
+import com.goide.psi.GoVarSpec
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfoFilter
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
+import com.intellij.psi.ResolveState
+import com.intellij.psi.util.PsiTreeUtil
 import dev.sigo.plugin.project.SdkContext
 import dev.sigo.plugin.project.SigoFileClassifier
 import dev.sigo.plugin.project.SigoProjectService
 
 /**
- * Suppresses GoLand's built-in Go plugin false-positive errors on valid SiGo
- * native C interop syntax while allowing all diagnostics from `sigoc lsp` and
- * `SigoExternalAnnotator` through:
- * - Virtual `"c/..."` imports (e.g. `import "c/stdio"`, `import lwipc "c/./lwip_headers.h"`).
- * - Lowercase / unexported C declarations and struct fields imported from `"c/..."`.
+ * Suppresses GoLand's built-in Go plugin false-positive highlights on valid
+ * SiGo native C interop constructs while letting all diagnostics from
+ * `sigoc lsp`, `SigoExternalAnnotator`, and real Go errors through:
+ * - Virtual `"c/..."` imports (`Cannot resolve symbol/file/directory`, `Unused import`).
+ * - Lowercase / unexported C symbols, types, and struct fields resolved into
+ *   generated `cstub_generated.go` packages (`Cannot use the unexported ...`,
+ *   `Cannot assign a value to the unexported field ...`).
+ * - Scoped SiGo C call / field assignability relaxations (`unsafe.Pointer` <-> C func ptr,
+ *   `*T` -> `void*`, string literal -> `*int8`, `mem.Ref`/`mem.Mut` -> `*T`,
+ *   2-value `errno` call form).
  * - Go reserved keywords used in C selector (`pkt.type`) or keyed composite
  *   literal (`S{type: 1}`) positions.
- * - Scoped C call / `errno` 2-value assignment mismatches on C package calls.
  */
 class SigoCInteropHighlightFilter : HighlightInfoFilter {
     override fun accept(info: HighlightInfo, file: PsiFile?): Boolean {
-        if (file !is GoFile || info.severity != HighlightSeverity.ERROR) return true
+        if (file !is GoFile) return true
+        val severity = info.severity
+        if (severity != HighlightSeverity.ERROR && severity != HighlightSeverity.WARNING) return true
         val description = info.description ?: return true
-        // Never suppress diagnostics emitted by SiGo's own inspections or external annotators.
+
+        // Never suppress diagnostics emitted by SiGo's own inspections or LSP.
         val toolId = info.inspectionToolId
         if (toolId != null && (toolId.startsWith("Sigo") || toolId.contains("Lsp", ignoreCase = true))) {
             return true
         }
+
         val contents = file.viewProvider.contents
         val hasCImport = hasNativeCImport(contents)
         val isSigoContext = hasCImport || isSigoFile(file)
         if (!isSigoContext) return true
 
         val offset = info.startOffset.coerceIn(0, contents.length)
-        return !shouldSuppress(description, contents, offset, hasCImport)
+        val element = file.findElementAt(offset)
+
+        // 1. Virtual `"c/..."` import specs (both ERROR and WARNING, e.g. Unused import).
+        val importSpec = element?.let { PsiTreeUtil.getParentOfType(it, GoImportSpec::class.java, false) }
+        if (importSpec != null && importSpec.path.startsWith("c/")) {
+            if (UNRESOLVED_IMPORT_PATTERNS.any { it.containsMatchIn(description) } ||
+                UNUSED_IMPORT_PATTERN.containsMatchIn(description)
+            ) {
+                return false
+            }
+        }
+        if (severity == HighlightSeverity.WARNING) {
+            return true
+        }
+
+        // 2. Keyword C accessor syntax errors (`.type`, `S{type: 1}`, etc.).
+        if (isKeywordCAccessorAt(contents, offset) && isKeywordSyntaxError(description)) {
+            return false
+        }
+
+        val stubService = SigoCStubService.getInstance(file.project)
+
+        // 3. Unexported C symbols/types/fields resolved to generated C stubs (or in a C-importing file).
+        if (UNEXPORTED_PATTERNS.any { it.containsMatchIn(description) }) {
+            if (element != null && resolvesToCStub(element, stubService)) {
+                return false
+            }
+            if (hasCImport) {
+                return false
+            }
+        }
+
+        // 4. Scoped SiGo C call / field / `errno` assignability relaxations.
+        if (C_ASSIGNABILITY_PATTERNS.any { it.containsMatchIn(description) }) {
+            if (element != null && isInsideCInteropContext(element, stubService, contents, hasCImport)) {
+                return false
+            }
+        }
+
+        // 5. Fallback while async `sigoc ide cstubs` is still loading: suppress
+        //    cascading unresolved references on `<cAlias>.*` before the stub arrives.
+        if (hasCImport && hasUnresolvedCImport(file)) {
+            val line = lineAtOffset(contents, offset)
+            val aliases = nativeCImportAliases(contents)
+            if ((UNRESOLVED_REF_PATTERNS.any { it.containsMatchIn(description) } ||
+                    C_ASSIGNABILITY_PATTERNS.any { it.containsMatchIn(description) }) &&
+                (aliases.any { alias -> Regex("""\b${Regex.escape(alias)}\.""").containsMatchIn(line) } ||
+                    (UNRESOLVED_REF_PATTERNS.any { it.containsMatchIn(description) } && line.contains('.')))
+            ) {
+                return false
+            }
+        }
+
+        return true
     }
 
     private fun isSigoFile(file: GoFile): Boolean {
@@ -42,6 +115,89 @@ class SigoCInteropHighlightFilter : HighlightInfoFilter {
         if (!vFile.isValid) return false
         val svc = SigoProjectService.getInstance(file.project)
         return SigoFileClassifier.classify(vFile, svc.state.sdkRoot, svc.resolveHostGoRoot()) == SdkContext.SIGO
+    }
+
+    private fun hasUnresolvedCImport(file: GoFile): Boolean =
+        file.imports.any { spec ->
+            spec.path.startsWith("c/") && spec.resolve(ResolveState.initial()).isEmpty()
+        }
+
+    private fun resolvesToCStub(element: PsiElement, stubService: SigoCStubService): Boolean {
+        val refExpr = PsiTreeUtil.getParentOfType(element, GoReferenceExpression::class.java, false)
+        if (refExpr != null) {
+            if (stubService.isCStubElement(refExpr.resolve())) return true
+        }
+        val typeRef = PsiTreeUtil.getParentOfType(element, GoTypeReferenceExpression::class.java, false)
+        if (typeRef != null) {
+            if (stubService.isCStubElement(typeRef.resolve())) return true
+        }
+        val key = PsiTreeUtil.getParentOfType(element, GoKey::class.java, false)
+        if (key != null) {
+            val fieldName = key.fieldName
+            if (fieldName != null && stubService.isCStubElement(fieldName.resolve())) return true
+        }
+        return false
+    }
+
+    private fun isInsideCInteropContext(
+        element: PsiElement,
+        stubService: SigoCStubService,
+        contents: CharSequence,
+        hasCImport: Boolean,
+    ): Boolean {
+        // Inside arguments or call of a C stub function (e.g. `lwipc.tcp_recv(pcb.raw(), fn)`).
+        var call = PsiTreeUtil.getParentOfType(element, GoCallExpr::class.java, false)
+        while (call != null) {
+            val calleeRef = call.expression as? GoReferenceExpression
+            if (calleeRef != null && stubService.isCStubElement(calleeRef.resolve())) {
+                return true
+            }
+            if (hasCImport && calleeRef != null) {
+                val aliases = nativeCImportAliases(contents)
+                val qText = calleeRef.qualifier?.text
+                if (qText != null && qText in aliases) return true
+            }
+            call = PsiTreeUtil.getParentOfType(call, GoCallExpr::class.java, true)
+        }
+
+        // Assignment to a C struct field / C global variable, OR 2-value `errno` assignment from a C call.
+        val assign = PsiTreeUtil.getParentOfType(element, GoAssignmentStatement::class.java, false)
+        if (assign != null) {
+            if (assign.leftHandExprList.expressionList.any { lhs ->
+                    val ref = lhs as? GoReferenceExpression
+                    ref != null && stubService.isCStubElement(ref.resolve())
+                }
+            ) {
+                return true
+            }
+            if (assign.expressionList.any { rhs -> containsCStubCall(rhs, stubService) }) {
+                return true
+            }
+        }
+        val shortVar = PsiTreeUtil.getParentOfType(element, GoShortVarDeclaration::class.java, false)
+        if (shortVar != null && shortVar.expressionList.any { rhs -> containsCStubCall(rhs, stubService) }) {
+            return true
+        }
+        val varSpec = PsiTreeUtil.getParentOfType(element, GoVarSpec::class.java, false)
+        if (varSpec != null && varSpec.expressionList.any { rhs -> containsCStubCall(rhs, stubService) }) {
+            return true
+        }
+
+        // Keyed composite literal of a C stub struct (`pkt.header{field: val}`).
+        val lit = PsiTreeUtil.getParentOfType(element, GoCompositeLit::class.java, false)
+        if (lit != null) {
+            val litTypeRef = lit.typeReferenceExpression
+            if (litTypeRef != null && stubService.isCStubElement(litTypeRef.resolve())) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun containsCStubCall(expr: PsiElement, stubService: SigoCStubService): Boolean {
+        val call = expr as? GoCallExpr ?: PsiTreeUtil.findChildOfType(expr, GoCallExpr::class.java) ?: return false
+        val calleeRef = call.expression as? GoReferenceExpression ?: return false
+        return stubService.isCStubElement(calleeRef.resolve())
     }
 
     companion object {
@@ -56,12 +212,15 @@ class SigoCInteropHighlightFilter : HighlightInfoFilter {
         private val C_IMPORT_REGEX = Regex("""(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?["`]c/([^"`\r\n]+)["`]""")
 
         private val UNRESOLVED_IMPORT_PATTERNS = listOf(
-            Regex("""Cannot resolve (?:file|directory|package) ['"]?c/"""),
-            Regex("""Cannot resolve (?:file|directory) ['"][^'"]+['"]"""),
+            Regex("""Cannot resolve (?:symbol|file|directory|package) ['"]?[^'"]+['"]?"""),
             Regex("""Unresolved import"""),
         )
 
+        private val UNUSED_IMPORT_PATTERN = Regex("""Unused import""")
+
         private val UNEXPORTED_PATTERNS = listOf(
+            Regex("""Cannot use the unexported """),
+            Regex("""Cannot assign a value to the unexported field """),
             Regex("""Unexported (?:field|symbol|function|type|variable|constant|method)"""),
             Regex("""Cannot refer to unexported"""),
             Regex("""Usage of unexported"""),
@@ -74,16 +233,25 @@ class SigoCInteropHighlightFilter : HighlightInfoFilter {
             Regex("""Expected identifier"""),
         )
 
-        private val C_CALL_MISMATCH_PATTERNS = listOf(
+        private val C_ASSIGNABILITY_PATTERNS = listOf(
             Regex("""Assignment count mismatch:"""),
             Regex("""Multiple-value .* in single-value context"""),
             Regex("""Cannot use .* as (?:the )?type"""),
+            Regex("""Cannot convert .* to (?:the )?type"""),
             Regex("""Cannot assign .* to"""),
             Regex("""Not enough arguments in call to"""),
             Regex("""Too many arguments in call to"""),
+        )
+
+        private val UNRESOLVED_REF_PATTERNS = listOf(
             Regex("""Unresolved reference ['"][A-Za-z0-9_]+['"]"""),
             Regex("""Unresolved type ['"][A-Za-z0-9_]+['"]"""),
         )
+
+        private fun isKeywordSyntaxError(description: String): Boolean =
+            KEYWORD_SYNTAX_PATTERNS.any { it.containsMatchIn(description) } ||
+                description.contains("expected", ignoreCase = true) ||
+                description.contains("Unexpected", ignoreCase = true)
 
         /** Fast check for whether [source] contains any `import "c/..."` spec. */
         fun hasNativeCImport(source: CharSequence): Boolean =
@@ -124,16 +292,13 @@ class SigoCInteropHighlightFilter : HighlightInfoFilter {
             val line = source.subSequence(lineStart, lineEnd).toString()
             val col = (offset - lineStart).coerceIn(0, line.length)
 
-            // Look for `.keyword` near the offset on this line.
             val dotKw = Regex("""\.\s*(${GO_KEYWORDS.joinToString("|")})\b""")
             for (m in dotKw.findAll(line)) {
                 if (col in (m.range.first - 1)..(m.range.last + 2)) {
-                    // Preserve real Go type assertions `x.(type)` — those are valid Go anyway.
                     return true
                 }
             }
 
-            // Look for `keyword:` (keyed struct literal field, excluding `default:` in switch/select and `case ...:`).
             val fieldKw = Regex("""[{,]\s*(${GO_KEYWORDS.joinToString("|")})\s*:""")
             for (m in fieldKw.findAll(line)) {
                 if (col in (m.range.first - 1)..(m.range.last + 2)) {
@@ -141,7 +306,6 @@ class SigoCInteropHighlightFilter : HighlightInfoFilter {
                 }
             }
 
-            // Also handle multi-line composite literal field on its own indented line: `    type: 1,`
             val trimmed = line.trimStart()
             val colonIdx = trimmed.indexOf(':')
             if (colonIdx > 0 && (colonIdx + 1 >= trimmed.length || trimmed[colonIdx + 1] != '=')) {
@@ -157,7 +321,7 @@ class SigoCInteropHighlightFilter : HighlightInfoFilter {
         }
 
         /**
-         * Core suppression predicate (pure and unit-testable without PSI).
+         * Pure text-based suppression predicate (unit-testable without PSI).
          */
         internal fun shouldSuppress(
             description: String,
@@ -165,49 +329,42 @@ class SigoCInteropHighlightFilter : HighlightInfoFilter {
             offset: Int,
             hasCImport: Boolean = hasNativeCImport(source),
         ): Boolean {
-            val lineStart = lineStartOf(source, offset)
-            val lineEnd = lineEndOf(source, offset)
-            val line = source.subSequence(lineStart, lineEnd).toString()
+            val line = lineAtOffset(source, offset)
 
-            // 1. Keyword C accessor syntax errors (`.type`, `S{type: 1}`, etc.).
-            if (isKeywordCAccessorAt(source, offset) &&
-                (KEYWORD_SYNTAX_PATTERNS.any { it.containsMatchIn(description) } ||
-                    description.contains("expected", ignoreCase = true) ||
-                    description.contains("Unexpected", ignoreCase = true))
-            ) {
+            if (isKeywordCAccessorAt(source, offset) && isKeywordSyntaxError(description)) {
                 return true
             }
 
             if (!hasCImport) return false
 
-            // 2. Virtual `"c/..."` import path unresolved by GoLand.
             if ((line.contains("\"c/") || line.contains("`c/")) &&
-                UNRESOLVED_IMPORT_PATTERNS.any { it.containsMatchIn(description) }
+                (UNRESOLVED_IMPORT_PATTERNS.any { it.containsMatchIn(description) } ||
+                    UNUSED_IMPORT_PATTERN.containsMatchIn(description))
             ) {
                 return true
             }
 
-            // 3. Unexported C symbols/fields in a file that imports `"c/..."`.
             if (UNEXPORTED_PATTERNS.any { it.containsMatchIn(description) }) {
                 return true
             }
 
-            // 4. Unresolved C package members, C struct fields, C call assignability,
-            //    or 2-value `errno` calls on lines referencing a `"c/..."` alias or C value.
-            if (C_CALL_MISMATCH_PATTERNS.any { it.containsMatchIn(description) }) {
+            if (C_ASSIGNABILITY_PATTERNS.any { it.containsMatchIn(description) } ||
+                UNRESOLVED_REF_PATTERNS.any { it.containsMatchIn(description) }
+            ) {
                 val aliases = nativeCImportAliases(source)
                 if (aliases.any { alias -> Regex("""\b${Regex.escape(alias)}\.""").containsMatchIn(line) }) {
                     return true
                 }
-                // Field/method access or assignment on C values in a file importing `"c/..."`
-                // (e.g. `n.raw().mtu` or `p.tot_len` where GoLand cannot resolve the C struct type).
-                if (description.startsWith("Unresolved reference") || description.startsWith("Unresolved type")) {
-                    if (line.contains('.')) return true
+                if (UNRESOLVED_REF_PATTERNS.any { it.containsMatchIn(description) } && line.contains('.')) {
+                    return true
                 }
             }
 
             return false
         }
+
+        private fun lineAtOffset(text: CharSequence, offset: Int): String =
+            text.subSequence(lineStartOf(text, offset), lineEndOf(text, offset)).toString()
 
         private fun lineStartOf(text: CharSequence, offset: Int): Int {
             var i = offset.coerceIn(0, text.length)
